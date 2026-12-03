@@ -9,13 +9,16 @@ const hardwarePrinter = require('./modules/hardware_printer');
 const backupManager = require('./modules/backup_manager');
 const updateEngine = require('./scripts/update_pos');
 
-// Global crash resilience: ensure unexpected network/DNS drops never kill POS server
+// Registered once. A second pair used to sit at the bottom of this file and logged the same crash twice.
 process.on('uncaughtException', (err) => {
-  console.error('[UNCAUGHT EXCEPTION]', err.message);
+  console.error('[POS Server] Uncaught exception:', err.message);
+  try { writeSyncLog('ERROR', `Uncaught exception: ${err.message}`); } catch (e) { }
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[UNHANDLED REJECTION]', reason?.message || reason);
+  const message = reason?.message || String(reason);
+  console.error('[POS Server] Unhandled rejection:', message);
+  try { writeSyncLog('WARN', `Unhandled rejection: ${message}`); } catch (e) { }
 });
 
 function getLocalIpAddress() {
@@ -237,7 +240,6 @@ function getAvailableBrowserChannel() {
 
 function killOrphanBrowserProfileProcesses() {
   try {
-    const { execSync } = require('child_process');
     execSync('powershell -NoProfile -Command "Get-Process -Name chrome,msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"', { stdio: 'ignore', timeout: 6000 });
   } catch (e) { }
 }
@@ -1063,6 +1065,82 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
   }
 }
 
+// Module scope on purpose. This used to live inside the request handler, so the
+// startup call and the 60s interval in startServer() could not see it.
+function checkAndAutoCloseShifts() {
+  try {
+    const activeShifts = safeReadJson(ACTIVE_SHIFTS_PATH, {});
+    if (!activeShifts || typeof activeShifts !== 'object') return;
+    const now = new Date();
+    const todayStr = now.toISOString().split('T')[0];
+    const isPast11PM = now.getHours() >= 23;
+    let modified = false;
+
+    for (const [term, shift] of Object.entries(activeShifts)) {
+      if (!shift || !shift.opened_at) continue;
+      const shiftDate = shift.opened_at.split('T')[0];
+      const isPreviousDay = shiftDate < todayStr;
+
+      // Auto close if shift belongs to a previous calendar day, OR if today past 11:00 PM
+      if (isPreviousDay || (isPast11PM && shiftDate === todayStr)) {
+        console.log(`[Auto Shift Close] Auto-finalizing shift for ${term} (Opened: ${shift.opened_at}, PreviousDay: ${isPreviousDay}, Past11PM: ${isPast11PM})`);
+        const queue = safeReadJson(QUEUE_PATH, []);
+        const shiftStart = new Date(shift.opened_at);
+        const shiftSales = queue.filter(s => {
+          const saleDate = new Date(s.created_at || s.date);
+          return saleDate >= shiftStart && (!s.terminal_id || s.terminal_id === term);
+        });
+
+        let cashTotal = 0, cardTotal = 0, transferTotal = 0, creditTotal = 0, grossRev = 0;
+        for (const s of shiftSales) {
+          grossRev += (parseFloat(s.total) || 0);
+          const mode = (s.payment_mode || 'CASH').toLowerCase();
+          if (mode === 'cash') cashTotal += (parseFloat(s.total) || 0);
+          else if (mode.includes('moniepoint') || mode.includes('card') || mode.includes('pos')) cardTotal += (parseFloat(s.total) || 0);
+          else if (mode.includes('transfer') || mode.includes('bank')) transferTotal += (parseFloat(s.total) || 0);
+          else if (mode.includes('credit') || mode.includes('account')) creditTotal += (parseFloat(s.total) || 0);
+        }
+
+        const openingFloat = parseFloat(shift.opening_float) || 0;
+        const expectedCash = openingFloat + cashTotal;
+        const report = {
+          report_id: `Z-AUTO-${Date.now().toString(36).toUpperCase()}`,
+          shift_id: shift.shift_id,
+          terminal_id: term,
+          cashier_id: shift.cashier_id || 'system',
+          cashier_name: shift.cashier_name || 'System Auto-Close',
+          opened_at: shift.opened_at_local || shift.opened_at,
+          closed_at: formatLocalTime(),
+          opening_float: openingFloat,
+          total_sales: shiftSales.length,
+          gross_revenue: grossRev,
+          cash_total: cashTotal,
+          card_total: cardTotal,
+          transfer_total: transferTotal,
+          credit_total: creditTotal,
+          expected_cash: expectedCash,
+          counted_cash: expectedCash,
+          variance: 0,
+          variance_status: isPreviousDay ? 'AUTO_CLOSED_NEXT_DAY_CATCHUP' : 'AUTO_CLOSED_AT_11PM'
+        };
+
+        const reports = safeReadJson(SHIFTS_PATH, []);
+        reports.push(report);
+        fs.writeFileSync(SHIFTS_PATH, JSON.stringify(reports, null, 2), 'utf8');
+
+        delete activeShifts[term];
+        modified = true;
+      }
+    }
+
+    if (modified) {
+      fs.writeFileSync(ACTIVE_SHIFTS_PATH, JSON.stringify(activeShifts, null, 2), 'utf8');
+    }
+  } catch (err) {
+    console.error('[checkAndAutoCloseShifts] Error:', err.message);
+  }
+}
+
 // HTTP Server
 const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
@@ -1070,14 +1148,20 @@ const server = http.createServer(async (req, res) => {
 
   // Static Assets
   if (req.method === 'GET' && (pathname === '/' || !pathname.startsWith('/api/'))) {
-    const filePath = pathname === '/' ? path.join(PUBLIC_DIR, 'index.html') : path.join(PUBLIC_DIR, pathname);
-    if (fs.existsSync(filePath)) {
+    const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    const publicRoot = path.resolve(PUBLIC_DIR);
+    const filePath = path.resolve(publicRoot, rel);
+    const insidePublic = filePath === publicRoot || filePath.startsWith(publicRoot + path.sep);
+    if (!insidePublic) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      return res.end('Forbidden');
+    }
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
       res.writeHead(200, { 'Content-Type': getMimeType(filePath) });
       return fs.createReadStream(filePath).pipe(res);
-    } else {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      return res.end('Not Found');
     }
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    return res.end('Not Found');
   }
 
   // API Routes
@@ -1519,10 +1603,7 @@ const server = http.createServer(async (req, res) => {
         for (const line of (saleData.line_items || [])) {
           const item = catalog.find(i => String(i.id) === String(line.item_id));
           if (item) {
-            const bulkUnit = (item.units || []).find(u => !u.is_base) || item.units?.[item.units.length - 1];
-            const bulkRatio = bulkUnit ? (bulkUnit.conversion_ratio > 1 ? bulkUnit.conversion_ratio : (bulkUnit.units_per_bulk || (bulkUnit.conversion_ratio > 0 && bulkUnit.conversion_ratio < 1 ? Math.round(1 / bulkUnit.conversion_ratio) : 1))) : 1;
-            const currentStockBulk = parseFloat(item.stock) || 0;
-            const currentStockBase = Math.round((currentStockBulk * bulkRatio) * 100) / 100;
+            const currentStockBase = Math.round((parseFloat(item.stock) || 0) * 100) / 100;
 
             let sellRatio = 1;
             if (line.unit) {
@@ -1554,8 +1635,6 @@ const server = http.createServer(async (req, res) => {
         for (const line of (saleData.line_items || [])) {
           const item = catalog.find(i => String(i.id) === String(line.item_id));
           if (item) {
-            const bulkUnit = (item.units || []).find(u => !u.is_base) || item.units?.[item.units.length - 1];
-            const bulkRatio = bulkUnit ? (bulkUnit.conversion_ratio > 1 ? bulkUnit.conversion_ratio : (bulkUnit.units_per_bulk || (bulkUnit.conversion_ratio > 0 && bulkUnit.conversion_ratio < 1 ? Math.round(1 / bulkUnit.conversion_ratio) : 1))) : 1;
             let sellRatio = 1;
             if (line.unit) {
               const soldUnit = (item.units || []).find(u => u.unit_symbol === line.unit || u.name === line.unit);
@@ -1563,8 +1642,8 @@ const server = http.createServer(async (req, res) => {
                 sellRatio = soldUnit.is_base ? 1 : (soldUnit.conversion_ratio > 1 ? soldUnit.conversion_ratio : (soldUnit.units_per_bulk || (soldUnit.conversion_ratio > 0 && soldUnit.conversion_ratio < 1 ? Math.round(1 / soldUnit.conversion_ratio) : 1)));
               }
             }
-            const soldBulk = (line.quantity * sellRatio) / bulkRatio;
-            item.stock = Math.max(0, Math.round(((parseFloat(item.stock) || 0) - soldBulk) * 100) / 100);
+            const soldBase = Math.round((line.quantity * sellRatio) * 100) / 100;
+            item.stock = Math.max(0, Math.round(((parseFloat(item.stock) || 0) - soldBase) * 100) / 100);
           }
         }
         fs.writeFileSync(CATALOG_PATH, JSON.stringify(catalog, null, 2), 'utf8');
@@ -1969,86 +2048,10 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-// Automatic 11:00 PM Daily Shift Close & Startup Reconciliation
-function checkAndAutoCloseShifts() {
-  try {
-    const activeShifts = safeReadJson(ACTIVE_SHIFTS_PATH, {});
-    if (!activeShifts || typeof activeShifts !== 'object') return;
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    const isPast11PM = now.getHours() >= 23;
-    let modified = false;
-
-    for (const [term, shift] of Object.entries(activeShifts)) {
-      if (!shift || !shift.opened_at) continue;
-      const shiftDate = shift.opened_at.split('T')[0];
-      const isPreviousDay = shiftDate < todayStr;
-
-      // Auto close if shift belongs to a previous calendar day, OR if today past 11:00 PM
-      if (isPreviousDay || (isPast11PM && shiftDate === todayStr)) {
-        console.log(`[Auto Shift Close] Auto-finalizing shift for ${term} (Opened: ${shift.opened_at}, PreviousDay: ${isPreviousDay}, Past11PM: ${isPast11PM})`);
-        const queue = safeReadJson(QUEUE_PATH, []);
-        const shiftStart = new Date(shift.opened_at);
-        const shiftSales = queue.filter(s => {
-          const saleDate = new Date(s.created_at || s.date);
-          return saleDate >= shiftStart && (!s.terminal_id || s.terminal_id === term);
-        });
-
-        let cashTotal = 0, cardTotal = 0, transferTotal = 0, creditTotal = 0, grossRev = 0;
-        for (const s of shiftSales) {
-          grossRev += (parseFloat(s.total) || 0);
-          const mode = (s.payment_mode || 'CASH').toLowerCase();
-          if (mode === 'cash') cashTotal += (parseFloat(s.total) || 0);
-          else if (mode.includes('moniepoint') || mode.includes('card') || mode.includes('pos')) cardTotal += (parseFloat(s.total) || 0);
-          else if (mode.includes('transfer') || mode.includes('bank')) transferTotal += (parseFloat(s.total) || 0);
-          else if (mode.includes('credit') || mode.includes('account')) creditTotal += (parseFloat(s.total) || 0);
-        }
-
-        const openingFloat = parseFloat(shift.opening_float) || 0;
-        const expectedCash = openingFloat + cashTotal;
-        const report = {
-          report_id: `Z-AUTO-${Date.now().toString(36).toUpperCase()}`,
-          shift_id: shift.shift_id,
-          terminal_id: term,
-          cashier_id: shift.cashier_id || 'system',
-          cashier_name: shift.cashier_name || 'System Auto-Close',
-          opened_at: shift.opened_at_local || shift.opened_at,
-          closed_at: formatLocalTime(),
-          opening_float: openingFloat,
-          total_sales: shiftSales.length,
-          gross_revenue: grossRev,
-          cash_total: cashTotal,
-          card_total: cardTotal,
-          transfer_total: transferTotal,
-          credit_total: creditTotal,
-          expected_cash: expectedCash,
-          counted_cash: expectedCash,
-          variance: 0,
-          variance_status: isPreviousDay ? 'AUTO_CLOSED_NEXT_DAY_CATCHUP' : 'AUTO_CLOSED_AT_11PM'
-        };
-
-        const reports = safeReadJson(SHIFTS_PATH, []);
-        reports.push(report);
-        fs.writeFileSync(SHIFTS_PATH, JSON.stringify(reports, null, 2), 'utf8');
-
-        delete activeShifts[term];
-        modified = true;
-      }
-    }
-
-    if (modified) {
-      fs.writeFileSync(ACTIVE_SHIFTS_PATH, JSON.stringify(activeShifts, null, 2), 'utf8');
-    }
-  } catch (err) {
-    console.error('[checkAndAutoCloseShifts] Error:', err.message);
-  }
-}
-
   // 10b. GET /api/shifts/active (Get current active shift for terminal/cashier)
   if (req.method === 'GET' && pathname === '/api/shifts/active') {
     try {
       checkAndAutoCloseShifts();
-      const parsedUrl = new URL(req.url, `http://${req.headers.host}`);
       const term = parsedUrl.searchParams.get('terminal_id') || 'TERM-01';
       const activeShifts = safeReadJson(ACTIVE_SHIFTS_PATH, {});
       const active = activeShifts[term] || null;
@@ -2221,17 +2224,6 @@ function checkAndAutoCloseShifts() {
 
   res.writeHead(404);
   res.end(JSON.stringify({ error: 'Endpoint Not Found' }));
-});
-
-// Global Process Watchdog: Guarantee POS Hub never crashes due to cloud sync or Playwright glitches
-process.on('uncaughtException', (err) => {
-  console.error('⚠️ [POS Server Watchdog] Uncaught exception safely handled:', err.message);
-  try { writeSyncLog('ERROR', `Watchdog caught uncaught exception: ${err.message}`); } catch (e) { }
-});
-
-process.on('unhandledRejection', (reason) => {
-  console.error('⚠️ [POS Server Watchdog] Unhandled promise rejection safely handled:', reason?.message || reason);
-  try { writeSyncLog('WARN', `Watchdog caught unhandled rejection: ${reason?.message || reason}`); } catch (e) { }
 });
 
 function startServer() {

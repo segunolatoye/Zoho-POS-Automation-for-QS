@@ -98,9 +98,9 @@ try {
   const hasKickPulse = buffer.includes(Buffer.from([0x1B, 0x70, 0x00, 0x19, 0xFA]));
   assert(hasKickPulse, 'ESC/POS drawer kick pulse (\\x1B\\x70\\x00\\x19\\xFA) verified in binary stream');
 
-  // Verify cut paper command (\x1D\x56\x41\x03) is present
-  const hasCutCmd = buffer.includes(Buffer.from([0x1D, 0x56, 0x41, 0x03]));
-  assert(hasCutCmd, 'ESC/POS paper cut command (\\x1D\\x56\\x41\\x03) verified in binary stream');
+  // Partial cut with a 1-dot feed. Matches CMD.FEED_AND_CUT in hardware_printer.js (GS V B n).
+  const hasCutCmd = buffer.includes(Buffer.from([0x1D, 0x56, 0x42, 0x01]));
+  assert(hasCutCmd, 'ESC/POS paper cut command (\\x1D\\x56\\x42\\x01) verified in binary stream');
 } catch (e) {
   assert(false, `Hardware printer generator failed: ${e.message}`);
 }

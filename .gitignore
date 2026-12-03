@@ -92,6 +92,7 @@ audit_*.js
 auto_resolve_conflicts.js
 build_*.js
 apply_*.js
+!scripts/apply_selling_prices.js
 analyze_*.js
 test_*.js
 !scripts/test_*.js

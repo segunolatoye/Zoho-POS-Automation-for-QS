@@ -2779,6 +2779,11 @@ function getUnitRatio(u) {
   return 1;
 }
 
+// Zoho stock_on_hand is already the base unit (pcs, roll, pack). The carton factor converts a carton sale into base units. It is not applied to the balance.
+function availableBaseStock(it) {
+  return Math.round((parseFloat(it?.stock) || 0) * 100) / 100;
+}
+
 // Inventory Count calculation across packaging units
 function getStockInfo(it, unitIdx) {
   const units = getItemUnits(it);
@@ -2789,16 +2794,11 @@ function getStockInfo(it, unitIdx) {
   const baseUnit = units.find(u => u && u.is_base) || units[0] || selectedUnit;
   const ratio = getUnitRatio(bulkUnit) || 1;
 
-  // Raw recorded stock in bulk units
-  const rawBulk = parseFloat(it.stock) || 0;
-  
-  // Local quantity in cart
   const cartItem = state.cart[it.id];
   const cartRatio = cartItem ? getUnitRatio(units[cartItem.unitIndex]) : 1;
   const inCartBase = cartItem ? (cartItem.qty * cartRatio) : 0;
-  
-  // Total available in base units (packs / pieces)
-  const totalBase = Math.max(0, Math.round(rawBulk * ratio) - inCartBase);
+
+  const totalBase = Math.max(0, Math.round((availableBaseStock(it) - inCartBase) * 100) / 100);
 
   if (totalBase <= 0) {
     return {
@@ -3020,11 +3020,7 @@ function addToCart(id) {
   const uIdx = state.cart[id] ? state.cart[id].unitIndex : (itemPickUnit[id] || 0);
   const selectedUnit = units[uIdx] || units[0];
   const unitRatio = getUnitRatio(selectedUnit);
-
-  const bulkUnit = units.find(u => !u.is_base) || units[units.length - 1];
-  const bulkRatio = getUnitRatio(bulkUnit);
-  const rawBulk = parseFloat(it.stock) || 0;
-  const maxAvailableBase = Math.round((rawBulk * bulkRatio) * 100) / 100;
+  const maxAvailableBase = availableBaseStock(it);
 
   if (maxAvailableBase <= 0) {
     playSound('error');
@@ -3109,10 +3105,7 @@ function handleCartQtyInput(id, val) {
   }
 
   const unitRatio = getUnitRatio(u);
-  const bulkUnit = units.find(unit => !unit.is_base) || units[units.length - 1];
-  const bulkRatio = getUnitRatio(bulkUnit);
-  const rawBulk = parseFloat(it.stock) || 0;
-  const maxAvailableBase = Math.round((rawBulk * bulkRatio) * 100) / 100;
+  const maxAvailableBase = availableBaseStock(it);
 
   const neededBase = Math.round((validQty * unitRatio) * 100) / 100;
   if (neededBase > maxAvailableBase) {
@@ -3160,10 +3153,7 @@ function setCartUnit(id, unitIdx) {
       const units = getItemUnits(it);
       const targetUnit = units[unitIdx] || units[0];
       const targetRatio = getUnitRatio(targetUnit);
-      const bulkUnit = units.find(u => !u.is_base) || units[units.length - 1];
-      const bulkRatio = getUnitRatio(bulkUnit);
-      const rawBulk = parseFloat(it.stock) || 0;
-      const maxAvailableBase = Math.round((rawBulk * bulkRatio) * 100) / 100;
+      const maxAvailableBase = availableBaseStock(it);
 
       // If switching to base unit, enforce whole integer
       if (targetUnit.is_base && state.cart[id].qty % 1 !== 0) {
@@ -3753,10 +3743,7 @@ async function chargeSale() {
       const cartEntry = state.cart[id];
       const unit = units[cartEntry.unitIndex] || units[0];
       const unitRatio = getUnitRatio(unit);
-      const bulkUnit = units.find(u => !u.is_base) || units[units.length - 1];
-      const bulkRatio = getUnitRatio(bulkUnit);
-      const rawBulk = parseFloat(it.stock) || 0;
-      const maxAvailableBase = Math.round((rawBulk * bulkRatio) * 100) / 100;
+      const maxAvailableBase = availableBaseStock(it);
       const requestedBase = Math.round((cartEntry.qty * unitRatio) * 100) / 100;
 
       if (maxAvailableBase <= 0) {
@@ -3877,11 +3864,8 @@ async function chargeSale() {
           const it = getItem(l.item_id);
           if (it) {
             const u = (it.units || []).find(x => (x.unit_symbol === l.unit || x.name === l.unit)) || it.units?.[0];
-            const ratio = getUnitRatio(u);
-            const bulkUnit = (it.units || []).find(x => !x.is_base) || it.units?.[it.units.length - 1];
-            const bulkRatio = getUnitRatio(bulkUnit);
-            const soldBulk = (l.quantity * ratio) / bulkRatio;
-            it.stock = Math.max(0, (parseFloat(it.stock) || 0) - soldBulk);
+            const soldBase = Math.round((l.quantity * getUnitRatio(u)) * 100) / 100;
+            it.stock = Math.max(0, Math.round((availableBaseStock(it) - soldBase) * 100) / 100);
           }
         });
         try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(err) {}

@@ -24,9 +24,9 @@ const swPath = path.join(__dirname, '..', 'public', 'sw.js');
 const swJs = fs.readFileSync(swPath, 'utf8');
 
 // Test 1: Service Worker uses Network-First for navigation and has bumped cache version
-assert(swJs.includes("qs-pos-v2.4"), "Service Worker must have updated cache version qs-pos-v2.4");
+assert(swJs.includes("qs-pos-v4.1"), "Service Worker must have updated cache version qs-pos-v4.1");
 assert(swJs.includes("event.request.mode === 'navigate'"), "Service Worker must have Network-First navigation rule");
-console.log('✅ PASS: Service Worker v2.4 with Network-First navigation verified');
+console.log('✅ PASS: Service Worker v4.1 with Network-First navigation verified');
 
 // Test 2: Stepper spinners are removed via CSS
 assert(indexHtml.includes('-webkit-inner-spin-button'), "CSS must target -webkit-inner-spin-button");
@@ -60,22 +60,28 @@ console.log('✅ PASS: In-place DOM updates for quantity typing verified (preser
 const serverPath = path.join(__dirname, '..', 'pos_server.js');
 const serverJs = fs.readFileSync(serverPath, 'utf8');
 
-assert(serverJs.includes("Math.round((currentStockBulk * bulkRatio) * 100) / 100"), "Server must support 2 decimal precision on currentStockBase");
+assert(serverJs.includes("const currentStockBase = Math.round((parseFloat(item.stock) || 0) * 100) / 100"), "Server stock is the Zoho base-unit balance");
 assert(serverJs.includes("Math.round((line.quantity * sellRatio) * 100) / 100"), "Server must support 2 decimal precision on requestedBase");
-assert(serverJs.includes("item.stock = Math.max(0, Math.round(((parseFloat(item.stock) || 0) - soldBulk) * 100) / 100)"), "Server stock decrement must support fractional deductions");
-console.log('✅ PASS: Server-side fractional bulk stock support (0.5 carton) verified');
+assert(serverJs.includes("const soldBase = Math.round((line.quantity * sellRatio) * 100) / 100"), "A carton sale must deduct base units, not a fraction of the balance");
+assert(!serverJs.includes("currentStockBulk * bulkRatio"), "Server must not multiply the base balance by the carton factor");
+assert(indexHtml.includes("function availableBaseStock(it)"), "Register must read stock as base units");
+assert(!indexHtml.includes("rawBulk * bulkRatio") && !indexHtml.includes("rawBulk * ratio"), "Register must not multiply on-hand stock by the carton factor");
+console.log('✅ PASS: Stock stays in base units; carton factor is only used when a carton is sold');
 
-// Test 7: Mathematical simulation of 0.5 carton sale
+// Test 7: 0.5 carton is half the carton price, and removes half the pieces from a base-unit balance
 const listPriceCarton = 63000;
 const qty = 0.5;
 const lineTotal = Math.round(listPriceCarton * qty);
 assert.strictEqual(lineTotal, 31500, "0.5 * ₦63,000 must equal exactly ₦31,500");
 
-const initialStockCartons = 10;
-const soldBulk = 0.5;
-const remainingStock = Math.max(0, Math.round((initialStockCartons - soldBulk) * 100) / 100);
-assert.strictEqual(remainingStock, 9.5, "10 - 0.5 cartons must equal 9.5 cartons");
-console.log('✅ PASS: Math simulation for 0.5 carton sale verified (₦31,500 total, 9.5 cartons remaining)');
+const piecesPerCarton = 24;
+const stockPieces = 193;
+const soldPieces = Math.round((qty * piecesPerCarton) * 100) / 100;
+const remainingPieces = Math.max(0, Math.round((stockPieces - soldPieces) * 100) / 100);
+assert.strictEqual(soldPieces, 12, "0.5 carton of 24 must remove 12 pieces");
+assert.strictEqual(remainingPieces, 181, "193 pieces minus 12 must leave 181");
+assert.strictEqual(stockPieces * piecesPerCarton === 4632, true, "Multiplying the balance by 24 is the inflated figure we no longer show");
+console.log('✅ PASS: 0.5 carton deducts 12 pieces from a 193-piece balance (screen stays 193, not 4,632)');
 
 // Test 8: Respective Conversion Units Verification
 const catPath = path.join(__dirname, '..', 'data', 'pos_catalog.json');
