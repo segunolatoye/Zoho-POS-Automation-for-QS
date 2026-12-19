@@ -15,6 +15,12 @@ const {
   applyPendingReservations,
   mergePulledCatalog
 } = require('./modules/stock_balance');
+const {
+  findUnitGroup,
+  itemConversions,
+  applyMatchingConversionIds,
+  resolveZohoInvoiceLine
+} = require('./modules/zoho_invoice_units');
 
 // Registered once. A second pair used to sit at the bottom of this file and logged the same crash twice.
 process.on('uncaughtException', (err) => {
@@ -409,15 +415,19 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
       }
     }
   }
+  if (!matchedGroup) {
+    matchedGroup = findUnitGroup({ unit_group: unitGroup, unit_group_id: z.unit_group_id }, [...unitGroupsMap.values()]);
+  }
 
   const effectiveGroup = unitGroup || matchedGroup?.unit_group_name || '';
   const parsed = parseUnitGroup(effectiveGroup);
 
   let units = [];
   let baseUnit = (z.unit || 'pcs').toLowerCase();
-  let bulkUnit = 'carton';
+  let bulkUnit = getUnitSymbol(z.unit || 'pcs');
   let cartonPrice = retailPrice;
   let cartonCostPrice = costPrice;
+  const groupConversions = matchedGroup?.unit_conversions || z.unit_conversions || [];
 
   if (parsed && parsed.ratio > 1) {
     baseUnit = parsed.base.toLowerCase();
@@ -425,7 +435,8 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
     const ratio = parsed.ratio;
     const baseSym = getUnitSymbol(parsed.base);
     const bulkSym = getUnitSymbol(parsed.bulk);
-    const convId = matchedGroup?.unit_conversions?.[0]?.unit_conversion_id || '';
+    const matchedConv = groupConversions.find(c => getUnitSymbol(c.target_unit || c.target_unit_name) === bulkSym);
+    const convId = matchedConv?.unit_conversion_id || '';
 
     cartonPrice = Number(z.cf_carton_price || z.carton_price) || (retailPrice * ratio);
     cartonCostPrice = costPrice * ratio;
@@ -456,11 +467,13 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
     const conv = matchedGroup.unit_conversions[0];
     const ratio = Number(conv.conversion_rate) || 1;
     baseUnit = (matchedGroup.base_unit_name || z.unit || 'pcs').toLowerCase();
-    bulkUnit = (conv.target_unit_name || 'carton').toLowerCase();
+    bulkUnit = (conv.target_unit_name || conv.target_unit || baseUnit).toLowerCase();
     const baseSym = getUnitSymbol(baseUnit);
     const bulkSym = getUnitSymbol(bulkUnit);
     cartonPrice = Number(z.cf_carton_price || z.carton_price) || (retailPrice * ratio);
     cartonCostPrice = costPrice * ratio;
+    const bulkTargetSym = getUnitSymbol(conv.target_unit || conv.target_unit_name || bulkUnit);
+    const convId = (bulkTargetSym === bulkSym) ? (conv.unit_conversion_id || '') : '';
 
     units = [
       {
@@ -479,7 +492,7 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
         price: cartonPrice,
         is_base: false,
         conversion_ratio: ratio,
-        unit_conversion_id: conv.unit_conversion_id || '',
+        unit_conversion_id: convId,
         unit_symbol: bulkSym,
         cost: cartonCostPrice
       }
@@ -507,6 +520,8 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
     base_unit: baseUnit,
     bulk_unit: bulkUnit,
     unit_group: unitGroup,
+    unit_group_id: z.unit_group_id ? String(z.unit_group_id) : '',
+    zoho_unit: getUnitSymbol(z.unit || baseUnit),
     retail_price: retailPrice,
     carton_price: cartonPrice,
     stock,
@@ -596,14 +611,28 @@ async function pullCloudDataFromZoho() {
 
     // 2. Load Unit Groups Cache for new item conversions
     const unitGroupsMap = new Map();
+    let unitGroups = [];
     if (fs.existsSync(UNIT_GROUPS_PATH)) {
       try {
-        const ugs = safeReadJson(UNIT_GROUPS_PATH, []);
-        for (const g of ugs) {
-          if (g.unit_group_id) unitGroupsMap.set(String(g.unit_group_id), g);
-          if (g.unit_group_name) unitGroupsMap.set(g.unit_group_name.toLowerCase().trim(), g);
-        }
+        unitGroups = safeReadJson(UNIT_GROUPS_PATH, []);
       } catch (e) { }
+    }
+    try {
+      const ugRes = await frame.evaluate(async ({ url, h }) => {
+        const r = await fetch(url, { headers: h });
+        return await r.json();
+      }, { url: `/posapi/api/v1/unitgroups?organization_id=${invOrgId}&per_page=200`, h: headers });
+      const liveGroups = ugRes?.unitgroups || ugRes?.unit_groups || ugRes?.unitGroups;
+      if (ugRes && ugRes.code === 0 && Array.isArray(liveGroups) && liveGroups.length) {
+        unitGroups = liveGroups;
+        fs.writeFileSync(UNIT_GROUPS_PATH, JSON.stringify(unitGroups, null, 2), 'utf8');
+      }
+    } catch (e) {
+      writeSyncLog('WARN', `Could not refresh Zoho unit groups: ${e.message}`);
+    }
+    for (const g of unitGroups) {
+      if (g.unit_group_id) unitGroupsMap.set(String(g.unit_group_id), g);
+      if (g.unit_group_name) unitGroupsMap.set(g.unit_group_name.toLowerCase().trim(), g);
     }
 
     // 3. Pull Items & Live Inventory
@@ -648,7 +677,7 @@ async function pullCloudDataFromZoho() {
           updatedStockCount++;
         }
 
-        // Update retail rate if Zoho changed it
+        // Zoho owns the piece / single-unit selling price.
         if (z.rate !== undefined && z.rate !== null && Number(z.rate) > 0) {
           it.retail_price = Math.round(Number(z.rate));
           const baseU = it.units?.find(u => u.is_base);
@@ -660,13 +689,19 @@ async function pullCloudDataFromZoho() {
           it.cost_price = Number(z.purchase_rate);
           const baseU = it.units?.find(u => u.is_base);
           if (baseU) baseU.cost = it.cost_price;
-          const bulkU = it.units?.find(u => !u.is_base);
-          if (bulkU && bulkU.conversion_ratio) bulkU.cost = Math.round(it.cost_price * bulkU.conversion_ratio * 100) / 100;
+          for (const bulkU of (it.units || []).filter(u => !u.is_base)) {
+            if (bulkU && bulkU.conversion_ratio) bulkU.cost = Math.round(it.cost_price * bulkU.conversion_ratio * 100) / 100;
+          }
         }
 
         // Update UPC barcode & SKU
         if (z.upc && (!it.upc || it.upc !== z.upc)) it.upc = String(z.upc).trim();
         if (z.sku && (!it.sku || it.sku !== z.sku)) it.sku = String(z.sku).trim();
+        if (z.unit) it.zoho_unit = getUnitSymbol(z.unit);
+        if (z.unit_group_id) it.unit_group_id = String(z.unit_group_id);
+        if (z.unit_group_name) it.unit_group = z.unit_group_name;
+        if (Array.isArray(z.unit_conversions)) it.zoho_unit_conversions = z.unit_conversions;
+        applyMatchingConversionIds(it, itemConversions(it, unitGroups, z));
       } else if (z.status === 'active') {
         // Discovered NEW ITEM created in Zoho!
         const newItem = buildCatalogItemFromZoho(z, unitGroupsMap);
@@ -882,6 +917,34 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
         }
 
         const catalog = safeReadJson(CATALOG_PATH, []);
+        const unitGroups = safeReadJson(UNIT_GROUPS_PATH, []);
+        const liveItemCache = new Map();
+
+        const loadLiveItem = async (itemId) => {
+          const key = String(itemId);
+          if (liveItemCache.has(key)) return liveItemCache.get(key);
+          try {
+            const itemRes = await frame.evaluate(async ({ url, h }) => {
+              const r = await fetch(url, { headers: h });
+              return await r.json();
+            }, { url: `/posapi/api/v1/items/${encodeURIComponent(key)}?organization_id=${invOrgId}`, h: headers });
+            const liveItem = itemRes?.item || null;
+            liveItemCache.set(key, liveItem);
+            return liveItem;
+          } catch (e) {
+            liveItemCache.set(key, null);
+            return null;
+          }
+        };
+
+        const invoiceLines = [];
+        for (const l of sale.line_items) {
+          const item = catalog.find(i => String(i.id) === String(l.item_id));
+          const liveItem = await loadLiveItem(l.item_id);
+          if (item && liveItem?.unit) item.zoho_unit = liveItem.unit;
+          const conversions = itemConversions(item, unitGroups, liveItem);
+          invoiceLines.push(resolveZohoInvoiceLine(item, l, conversions));
+        }
 
         const invPayload = {
           customer_id: targetCustomerId,
@@ -892,56 +955,7 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
           notes: (sale.customer_name && !/walk\s*[-]?\s*in/i.test(sale.customer_name) && targetCustomerId === '1560234000000095179')
             ? `Customer: ${sale.customer_name} | Tilled By: ${sale.tilled_by || sale.salesperson || ''}`
             : (sale.tilled_by ? `Tilled By: ${sale.tilled_by}` : ''),
-          line_items: sale.line_items.map(l => {
-            const item = catalog.find(i => String(i.id) === String(l.item_id));
-            const billedQty = parseFloat(l.quantity) || 1;
-            const billedRate = parseFloat(l.rate) || 0;
-            const billedTotal = Math.round((billedQty * billedRate) * 100) / 100;
-
-            let chosenUnit = l.unit;
-            let chosenQty = billedQty;
-            let chosenRate = billedRate;
-            let chosenConversionId = l.unit_conversion_id;
-
-            if (item) {
-              const baseUnit = (item.units || []).find(u => u.is_base) || item.units?.[0];
-              const bulkUnit = (item.units || []).find(u => !u.is_base) || item.units?.[item.units.length - 1];
-              const bulkRatio = bulkUnit ? (bulkUnit.conversion_ratio > 1 ? bulkUnit.conversion_ratio : (bulkUnit.units_per_bulk || (bulkUnit.conversion_ratio > 0 && bulkUnit.conversion_ratio < 1 ? Math.round(1 / bulkUnit.conversion_ratio) : 1))) : 1;
-
-              const isFractional = billedQty % 1 !== 0;
-              const isBulkUnit = l.unit && bulkUnit && (l.unit.toLowerCase() === (bulkUnit.unit_symbol || '').toLowerCase() || l.unit.toLowerCase() === (bulkUnit.name || '').toLowerCase());
-
-              // Handle fractional sales (e.g. 0.5 carton) or bulk sales without conversion ID:
-              // Convert directly to whole base units (e.g. 12 pcs) to guarantee Zoho Books never rejects with "Invalid unit conversion"
-              if (isFractional || (isBulkUnit && !chosenConversionId)) {
-                const mult = isBulkUnit ? bulkRatio : 1;
-                const convertedQty = Math.round(billedQty * mult);
-                if (convertedQty > 0 && baseUnit) {
-                  chosenUnit = baseUnit.unit_symbol || baseUnit.name;
-                  chosenQty = convertedQty;
-                  chosenRate = Math.round((billedTotal / convertedQty) * 100) / 100;
-                  chosenConversionId = undefined;
-                }
-              }
-            }
-
-            const itemLine = {
-              item_id: l.item_id,
-              name: l.name,
-              quantity: chosenQty,
-              rate: chosenRate
-            };
-            // Only attach unit and unit_conversion_id when a valid conversion ID exists.
-            // For standard/base units, omitting 'unit' allows Zoho Books to default to the item's
-            // native unit in Zoho, completely eliminating Error 2804 "Invalid unit conversion".
-            if (chosenConversionId) {
-              itemLine.unit_conversion_id = chosenConversionId;
-              if (chosenUnit) {
-                itemLine.unit = chosenUnit;
-              }
-            }
-            return itemLine;
-          })
+          line_items: invoiceLines
         };
 
         // 1. Idempotency Check: Verify if invoice already exists in Zoho by receipt reference number
@@ -961,18 +975,16 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
             return await r.json();
           }, { url: `/posapi/api/v1/invoices?organization_id=${invOrgId}`, h: headers, b: invPayload });
 
-          // Self-healing fallback: If Zoho rejects due to Error 2804 "Invalid unit conversion",
-          // sanitize all line items by stripping custom unit conversions and retry immediately.
+          // If Zoho rejects the conversion, retry with base-unit quantities.
+          // Do not drop the unit and let Zoho substitute carton for a pack sale.
           if (invRes.code !== 0 && (invRes.code === 2804 || /unit conversion/i.test(invRes.message || ''))) {
-            console.log(`  ⚠️ Unit conversion rejected for ${sale.receipt_number} (${invRes.message}). Retrying with sanitized native units...`);
+            console.log(`  ⚠️ Unit conversion rejected for ${sale.receipt_number} (${invRes.message}). Retrying with base units from the till...`);
             const fallbackPayload = {
               ...invPayload,
-              line_items: invPayload.line_items.map(li => ({
-                item_id: li.item_id,
-                name: li.name,
-                quantity: li.quantity,
-                rate: li.rate
-              }))
+              line_items: sale.line_items.map(l => {
+                const item = catalog.find(i => String(i.id) === String(l.item_id));
+                return resolveZohoInvoiceLine(item, l, []);
+              })
             };
             const retryRes = await frame.evaluate(async ({ url, h, b }) => {
               const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
@@ -998,11 +1010,20 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
           console.log(`  ℹ️ Found existing Zoho Invoice ${inv.invoice_number} for receipt ${sale.receipt_number} (preventing duplicate)`);
         }
 
-        // 2. Mark Sent (if still in draft)
+        // 2. Mark Sent (if still in draft). A draft invoice is not a completed sync.
         if (inv.status === 'draft') {
-          await frame.evaluate(async ({ url, h }) => {
-            await fetch(url, { method: 'POST', headers: h, body: JSON.stringify({}) });
+          const sentRes = await frame.evaluate(async ({ url, h }) => {
+            const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify({}) });
+            return await r.json();
           }, { url: `/posapi/api/v1/invoices/${inv.invoice_id}/status/sent?organization_id=${invOrgId}`, h: headers });
+          const refreshed = await frame.evaluate(async ({ url, h }) => {
+            const r = await fetch(url, { headers: h });
+            return await r.json();
+          }, { url: `/posapi/api/v1/invoices/${inv.invoice_id}?organization_id=${invOrgId}`, h: headers });
+          if (refreshed?.invoice) inv = refreshed.invoice;
+          if (inv.status === 'draft') {
+            throw new Error((sentRes && sentRes.message) || `Zoho invoice ${inv.invoice_number} stayed in draft`);
+          }
         }
 
         // 3. Record Payment(s) (supports single or multi-account split payments)
@@ -1854,51 +1875,91 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 6d. POST /api/catalog/update-price (Manager or Finance authorization required)
+  // 6d. POST /api/catalog/update-price (Admin local selling prices)
   if (req.method === 'POST' && pathname === '/api/catalog/update-price') {
     try {
       const body = await parseJsonBody(req);
-      const { item_id, retail_price, carton_price, user_role, manager_pin } = body;
-
-      if (user_role === 'cashier') {
-        const usersPath = path.join(DATA_DIR, 'pos_users.json');
-        const users = safeReadJson(usersPath, []);
-        const isMgr = users.find(u => u.pin === String(manager_pin).trim() && (u.role === 'admin' || u.role === 'finance' || u.role === 'manager'));
-        if (!isMgr) {
-          res.writeHead(403);
-          return res.end(JSON.stringify({ success: false, message: 'Unauthorized: Cashiers cannot modify product prices. Manager or Finance authorization required.' }));
-        }
+      const users = safeReadJson(path.join(DATA_DIR, 'pos_users.json'), []);
+      const admin = users.find(u =>
+        u.role === 'admin' &&
+        String(u.id) === String(body.user_id || '') &&
+        String(u.pin).trim() === String(body.pin || '').trim()
+      );
+      if (!admin) {
+        res.writeHead(403);
+        return res.end(JSON.stringify({ success: false, message: 'Only an admin can update local selling prices.' }));
       }
 
-      if (!item_id) {
+      const updates = Array.isArray(body.updates) && body.updates.length
+        ? body.updates
+        : (body.item_id ? [{ item_id: body.item_id, retail_price: body.retail_price, carton_price: body.carton_price }] : []);
+
+      if (!updates.length) {
         res.writeHead(400);
-        return res.end(JSON.stringify({ success: false, message: 'item_id is required' }));
+        return res.end(JSON.stringify({ success: false, message: 'No price updates were provided.' }));
       }
 
       const catalog = safeReadJson(CATALOG_PATH, []);
-      const item = catalog.find(it => it.id === item_id);
+      const updatedItems = [];
 
-      if (!item) {
-        res.writeHead(404);
-        return res.end(JSON.stringify({ success: false, message: 'Item not found in catalog' }));
-      }
+      for (const row of updates) {
+        const item = catalog.find(it => String(it.id) === String(row.item_id));
+        if (!item) {
+          res.writeHead(404);
+          return res.end(JSON.stringify({ success: false, message: `Item not found in catalog: ${row.item_id}` }));
+        }
 
-      if (retail_price !== undefined) {
-        item.retail_price = Math.round(parseFloat(retail_price) || 0);
-        const baseUnit = item.units.find(u => u.is_base);
-        if (baseUnit) baseUnit.price = item.retail_price;
-      }
+        if (row.retail_price !== undefined) {
+          const retail = Math.round(parseFloat(row.retail_price));
+          if (!Number.isFinite(retail) || retail <= 0) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ success: false, message: `Single unit price for ${item.name} must be greater than zero.` }));
+          }
+          item.retail_price = retail;
+          const baseUnit = (item.units || []).find(u => u.is_base);
+          if (baseUnit) baseUnit.price = retail;
+        }
 
-      if (carton_price !== undefined) {
-        item.carton_price = Math.round(parseFloat(carton_price) || 0);
-        const bulkUnit = item.units.find(u => !u.is_base);
-        if (bulkUnit) bulkUnit.price = item.carton_price;
+        if (row.unit_prices && typeof row.unit_prices === 'object') {
+          const bulkUnits = (item.units || []).filter(u => !u.is_base);
+          for (const bulkUnit of bulkUnits) {
+            const key = String(bulkUnit.unit_symbol || bulkUnit.name || '').toLowerCase();
+            if (row.unit_prices[key] === undefined) continue;
+            const p = Math.round(parseFloat(row.unit_prices[key]));
+            if (!Number.isFinite(p) || p < 0) {
+              res.writeHead(400);
+              return res.end(JSON.stringify({ success: false, message: `Price for ${item.name} (${key.toUpperCase()}) is invalid.` }));
+            }
+            bulkUnit.price = p;
+          }
+          const topBulk = bulkUnits[bulkUnits.length - 1];
+          if (topBulk && topBulk.price != null) item.carton_price = topBulk.price;
+        } else if (row.carton_price !== undefined) {
+          const carton = Math.round(parseFloat(row.carton_price));
+          if (!Number.isFinite(carton) || carton < 0) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ success: false, message: `Bulk price for ${item.name} is invalid.` }));
+          }
+          item.carton_price = carton;
+          const bulkUnit = (item.units || []).find(u => !u.is_base);
+          if (bulkUnit) bulkUnit.price = carton;
+        }
+
+        item.local_price_updated_at = new Date().toISOString();
+        item.local_price_updated_by = admin.name;
+        updatedItems.push(item);
       }
 
       fs.writeFileSync(CATALOG_PATH, JSON.stringify(catalog, null, 2), 'utf8');
 
       res.writeHead(200);
-      return res.end(JSON.stringify({ success: true, message: `Updated prices for ${item.name}`, item }));
+      return res.end(JSON.stringify({
+        success: true,
+        message: updatedItems.length === 1
+          ? `Updated local prices for ${updatedItems[0].name}`
+          : `Updated local prices for ${updatedItems.length} products`,
+        items: updatedItems
+      }));
     } catch (err) {
       res.writeHead(500);
       return res.end(JSON.stringify({ success: false, message: err.message }));

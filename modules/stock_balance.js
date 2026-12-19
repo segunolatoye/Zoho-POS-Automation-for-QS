@@ -77,13 +77,49 @@ function mergePulledCatalog(liveCatalog, pulledCatalog) {
     }
     live.stock = pulled.stock;
     live.stock_on_hand = pulled.stock_on_hand !== undefined ? pulled.stock_on_hand : pulled.stock;
+    // Zoho owns the piece price. Carton / bag / pack prices stay local.
+    const liveUnits = Array.isArray(live.units) ? live.units : [];
+    const livePriceBySym = new Map();
+    for (const u of liveUnits) {
+      if (!u || u.is_base) continue;
+      const key = String(u.unit_symbol || u.name || '').toLowerCase();
+      if (key && u.price != null) livePriceBySym.set(key, u.price);
+    }
     if (pulled.retail_price != null) live.retail_price = pulled.retail_price;
-    if (pulled.carton_price != null) live.carton_price = pulled.carton_price;
+    if (Array.isArray(pulled.units) && pulled.units.length) {
+      const mergedUnits = pulled.units.map(u => ({ ...u }));
+      for (const u of liveUnits) {
+        if (!u || u.is_base) continue;
+        const key = String(u.unit_symbol || u.name || '').toLowerCase();
+        const exists = mergedUnits.some(m => String(m.unit_symbol || m.name || '').toLowerCase() === key);
+        if (!exists && u.is_local_unit) {
+          mergedUnits.push({ ...u });
+        }
+      }
+      live.units = mergedUnits;
+    }
+    const baseU = (live.units || []).find(u => u.is_base);
+    if (baseU && live.retail_price != null) baseU.price = live.retail_price;
+    const bulkUnits = (live.units || []).filter(u => !u.is_base);
+    for (const u of bulkUnits) {
+      const key = String(u.unit_symbol || u.name || '').toLowerCase();
+      if (livePriceBySym.has(key)) {
+        u.price = livePriceBySym.get(key);
+      } else if (bulkUnits.length === 1 && live.carton_price != null) {
+        u.price = live.carton_price;
+      }
+    }
+    if (bulkUnits.length === 1 && live.carton_price != null) {
+      bulkUnits[0].price = live.carton_price;
+    }
     if (pulled.cost_price != null) live.cost_price = pulled.cost_price;
     if (pulled.carton_cost_price != null) live.carton_cost_price = pulled.carton_cost_price;
     if (pulled.upc) live.upc = pulled.upc;
     if (pulled.sku) live.sku = pulled.sku;
-    if (pulled.units) live.units = pulled.units;
+    if (pulled.unit_group) live.unit_group = pulled.unit_group;
+    if (pulled.unit_group_id) live.unit_group_id = pulled.unit_group_id;
+    if (pulled.zoho_unit) live.zoho_unit = pulled.zoho_unit;
+    if (pulled.zoho_unit_conversions) live.zoho_unit_conversions = pulled.zoho_unit_conversions;
     merged.push(live);
   }
 

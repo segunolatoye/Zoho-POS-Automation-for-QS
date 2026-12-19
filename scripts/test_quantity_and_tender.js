@@ -24,9 +24,9 @@ const swPath = path.join(__dirname, '..', 'public', 'sw.js');
 const swJs = fs.readFileSync(swPath, 'utf8');
 
 // Test 1: Service Worker uses Network-First for navigation and has bumped cache version
-assert(swJs.includes("qs-pos-v4.2"), "Service Worker must have updated cache version qs-pos-v4.2");
+assert(swJs.includes("qs-pos-v4.6"), "Service Worker must have updated cache version qs-pos-v4.6");
 assert(swJs.includes("event.request.mode === 'navigate'"), "Service Worker must have Network-First navigation rule");
-console.log('✅ PASS: Service Worker v4.2 with Network-First navigation verified');
+console.log('✅ PASS: Service Worker v4.4 with Network-First navigation verified');
 
 // Test 2: Stepper spinners are removed via CSS
 assert(indexHtml.includes('-webkit-inner-spin-button'), "CSS must target -webkit-inner-spin-button");

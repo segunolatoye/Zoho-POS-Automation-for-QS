@@ -231,6 +231,136 @@ try {
   assert(false, `Zoho stock replace test failed: ${e.message}`);
 }
 
+// 9. Verify admin price screen: Zoho owns piece prices, bulk prices stay local
+try {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const serverJs = fs.readFileSync(path.join(__dirname, '..', 'pos_server.js'), 'utf8');
+  const { mergePulledCatalog } = require('../modules/stock_balance');
+
+  assert(html.includes('function renderPriceEditorView()'), 'Admin local price screen is present');
+  assert(html.includes("state.user.role === 'admin'"), 'Local price screen is limited to admin');
+  assert(serverJs.includes("Only an admin can update local selling prices."), 'Server rejects non-admin local price updates');
+  assert(serverJs.includes('Zoho owns the piece / single-unit selling price.'), 'Zoho pull still writes the piece price');
+
+  const live = [{
+    id: '1',
+    name: 'HOLLANDIA',
+    stock: 10,
+    retail_price: 900,
+    carton_price: 20000,
+    units: [{ is_base: true, price: 900 }, { is_base: false, price: 20000 }]
+  }];
+  const pulled = [{
+    id: '1',
+    name: 'HOLLANDIA',
+    stock: 8,
+    retail_price: 850,
+    carton_price: 18900,
+    units: [{ is_base: true, price: 850 }, { is_base: false, price: 18900 }]
+  }];
+  const merged = mergePulledCatalog(live, pulled);
+  assert(merged[0].retail_price === 850, 'Zoho pull overrides the local single price');
+  assert(merged[0].carton_price === 20000, 'Zoho pull keeps the local bulk price');
+  assert(merged[0].units.find(u => !u.is_base).price === 20000, 'Bulk unit price stays on the local carton/bag rate');
+  assert(merged[0].stock === 8, 'Zoho pull still replaces stock');
+} catch (e) {
+  assert(false, `Local price screen test failed: ${e.message}`);
+}
+
+// 10. Pack sales must post to Zoho as pack, never as carton
+try {
+  const {
+    resolveZohoInvoiceLine,
+    findMatchingConversion,
+    findUnitGroup,
+    applyMatchingConversionIds
+  } = require('../modules/zoho_invoice_units');
+  const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'pos_catalog.json'), 'utf8'));
+  const unitGroups = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'unit_groups_cache.json'), 'utf8'));
+  const platinum = catalog.find(i => i.name === 'DIPLOMAT PLATINUM BRUSH');
+  assert(!!platinum, 'Diplomat Platinum Brush is in the catalog');
+  assert(platinum.bulk_unit === 'pack', 'Diplomat Platinum Brush till bulk unit is pack');
+
+  const packGroup = findUnitGroup(platinum, unitGroups);
+  const cartonOnlyConversions = [{
+    unit_conversion_id: 'carton-conv',
+    target_unit: 'ctn',
+    target_unit_name: 'Carton',
+    conversion_rate: 20
+  }];
+  const packConversions = [{
+    unit_conversion_id: 'pack-conv',
+    target_unit: 'pack',
+    target_unit_name: 'Pack',
+    conversion_rate: 12
+  }];
+
+  assert(!findMatchingConversion(cartonOnlyConversions, 'pack'), 'A carton conversion is not treated as a pack conversion');
+  if (packGroup) {
+    const packMatch = findMatchingConversion(packGroup.unit_conversions, 'pack');
+    assert(!packMatch || packMatch.target_unit === 'pack' || /pack/i.test(packMatch.target_unit_name || ''), 'Cached Diplomat group does not map pack to carton');
+  }
+
+  const packSale = { item_id: platinum.id, name: platinum.name, unit: 'pack', quantity: 1, rate: platinum.carton_price || 375 };
+  const postedPack = resolveZohoInvoiceLine(platinum, packSale, packConversions);
+  assert(postedPack.unit === 'pack', 'Pack sale posts to Zoho as pack');
+  assert(postedPack.unit_conversion_id === 'pack-conv', 'Pack sale uses the pack conversion ID');
+  assert(postedPack.quantity === 1, 'Pack sale keeps the till pack quantity');
+
+  const postedAgainstCartonGroup = resolveZohoInvoiceLine(
+    { ...platinum, zoho_unit: 'pcs' },
+    packSale,
+    cartonOnlyConversions
+  );
+  assert(postedAgainstCartonGroup.unit !== 'ctn', 'Pack sale is never posted as ctn');
+  assert(!postedAgainstCartonGroup.unit_conversion_id, 'Pack sale does not take a carton conversion ID');
+  assert(postedAgainstCartonGroup.quantity === 12, 'Pack sale without a pack conversion posts 12 base pieces');
+
+  const postedWhenZohoNativeCarton = resolveZohoInvoiceLine(
+    { ...platinum, zoho_unit: 'ctn' },
+    packSale,
+    cartonOnlyConversions
+  );
+  assert(postedWhenZohoNativeCarton.unit === 'pcs', 'If Zoho native unit is carton, pack sale still posts pieces');
+  assert(postedWhenZohoNativeCarton.unit !== 'ctn', 'Zoho carton default cannot replace a pack receipt');
+
+  const stamped = applyMatchingConversionIds(JSON.parse(JSON.stringify(platinum)), cartonOnlyConversions);
+  const stampedBulk = stamped.units.find(u => !u.is_base);
+  assert(!stampedBulk.unit_conversion_id, 'Catalog pack unit does not store a carton conversion ID');
+} catch (e) {
+  assert(false, `Pack-to-Zoho unit mapping test failed: ${e.message}`);
+}
+
+// 11. 3-unit product support (Lipton Yellow Tea: pcs, pack x20, ctn x80)
+try {
+  const { soldBaseQuantity, mergePulledCatalog } = require('../modules/stock_balance');
+  const { resolveZohoInvoiceLine } = require('../modules/zoho_invoice_units');
+  const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'pos_catalog.json'), 'utf8'));
+  const lipton = catalog.find(i => i.id === '1560234000000298327');
+  assert(!!lipton, 'Lipton Yellow Tea is in the catalog');
+  assert((lipton.units || []).length === 3, 'Lipton Yellow Tea has 3 units (pcs, pack, ctn)');
+  assert(soldBaseQuantity(lipton, { quantity: 1, unit: 'pack' }) === 20, 'Selling 1 pack of Lipton deducts 20 pieces (4 packs per 80-pc carton)');
+  assert(soldBaseQuantity(lipton, { quantity: 1, unit: 'ctn' }) === 80, 'Selling 1 carton of Lipton deducts 80 pieces');
+
+  const pulledTwoUnits = [{
+    ...lipton,
+    retail_price: 900,
+    units: lipton.units.filter(u => u.unit_symbol !== 'pack')
+  }];
+  const merged = mergePulledCatalog([JSON.parse(JSON.stringify(lipton))], pulledTwoUnits);
+  assert(merged[0].units.length === 3, 'Zoho pull preserves local pack unit on 3-unit product');
+  assert(merged[0].units.find(u => u.unit_symbol === 'pack').price === lipton.units.find(u => u.unit_symbol === 'pack').price, 'Zoho pull keeps local pack price');
+  assert(merged[0].retail_price === 900, 'Zoho pull still overrides single piece price on 3-unit product');
+
+  const zohoCtnOnly = [{ unit_conversion_id: '1560234000000187538', target_unit: 'ctn', conversion_rate: 80 }];
+  const packLine = resolveZohoInvoiceLine(lipton, { item_id: lipton.id, name: lipton.name, unit: 'pack', quantity: 1, rate: 17600 }, zohoCtnOnly);
+  assert(packLine.quantity === 20 && packLine.unit !== 'ctn', 'Lipton pack sale posts to Zoho as 20 pieces, not carton');
+  const ctnLine = resolveZohoInvoiceLine(lipton, { item_id: lipton.id, name: lipton.name, unit: 'ctn', quantity: 1, rate: 68000 }, zohoCtnOnly);
+  assert(ctnLine.unit === 'ctn' && ctnLine.unit_conversion_id === '1560234000000187538', 'Lipton carton sale uses Zoho carton conversion ID');
+} catch (e) {
+  assert(false, `3-unit Lipton test failed: ${e.message}`);
+}
+
 console.log('\n====================================================');
 if (failed) {
   console.error('❌ CI TEST SUITE FAILED. Fix errors before deployment.');
