@@ -187,6 +187,50 @@ try {
   assert(false, `RBAC discount & price lockdown test failed: ${e.message}`);
 }
 
+// 8. Verify Zoho pull replaces stock and does not multiply by carton size
+try {
+  const {
+    parseZohoStock,
+    replaceStockFromZoho,
+    applyPendingReservations,
+    soldBaseQuantity
+  } = require('../modules/stock_balance');
+
+  const hollandia = {
+    id: 'hollandia',
+    name: 'HOLLANDIA 190G',
+    stock: 193,
+    stock_on_hand: 193,
+    units: [
+      { name: 'pcs', unit_symbol: 'pcs', is_base: true, conversion_ratio: 1 },
+      { name: 'carton', unit_symbol: 'ctn', is_base: false, conversion_ratio: 24 }
+    ]
+  };
+
+  const zohoQty = parseZohoStock({ stock_on_hand: 180, available_stock: 180 });
+  assert(zohoQty === 180, 'Zoho pull reads the base-unit balance');
+  replaceStockFromZoho(hollandia, zohoQty);
+  assert(hollandia.stock === 180, `Pull replaces local stock with Zoho (got ${hollandia.stock}, expected 180)`);
+  assert(hollandia.stock !== 180 * 24, 'Pull must not multiply Zoho stock by the carton factor');
+  assert(hollandia.stock !== 193 + 180, 'Pull must not add Zoho stock onto the previous local balance');
+
+  const soldCarton = soldBaseQuantity(hollandia, { quantity: 1, unit: 'ctn' });
+  assert(soldCarton === 24, 'Selling 1 carton removes 24 pieces');
+
+  hollandia.stock = 180;
+  applyPendingReservations([hollandia], [{
+    status: 'PENDING_SYNC',
+    line_items: [{ item_id: 'hollandia', quantity: 1, unit: 'ctn' }]
+  }]);
+  assert(hollandia.stock === 156, `Unsynced carton sale stays deducted after pull (got ${hollandia.stock}, expected 156)`);
+
+  const serverJs = fs.readFileSync(path.join(__dirname, '..', 'pos_server.js'), 'utf8');
+  const pushBeforePull = serverJs.indexOf('Pushing to Zoho Books before inventory pull') < serverJs.indexOf('const res = await pullCloudDataFromZoho()');
+  assert(pushBeforePull, 'Pending sales are pushed to Zoho before inventory is pulled back');
+} catch (e) {
+  assert(false, `Zoho stock replace test failed: ${e.message}`);
+}
+
 console.log('\n====================================================');
 if (failed) {
   console.error('❌ CI TEST SUITE FAILED. Fix errors before deployment.');

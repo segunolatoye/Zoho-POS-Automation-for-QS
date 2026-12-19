@@ -24,9 +24,9 @@ const swPath = path.join(__dirname, '..', 'public', 'sw.js');
 const swJs = fs.readFileSync(swPath, 'utf8');
 
 // Test 1: Service Worker uses Network-First for navigation and has bumped cache version
-assert(swJs.includes("qs-pos-v4.1"), "Service Worker must have updated cache version qs-pos-v4.1");
+assert(swJs.includes("qs-pos-v4.2"), "Service Worker must have updated cache version qs-pos-v4.2");
 assert(swJs.includes("event.request.mode === 'navigate'"), "Service Worker must have Network-First navigation rule");
-console.log('✅ PASS: Service Worker v4.1 with Network-First navigation verified');
+console.log('✅ PASS: Service Worker v4.2 with Network-First navigation verified');
 
 // Test 2: Stepper spinners are removed via CSS
 assert(indexHtml.includes('-webkit-inner-spin-button'), "CSS must target -webkit-inner-spin-button");
@@ -61,8 +61,10 @@ const serverPath = path.join(__dirname, '..', 'pos_server.js');
 const serverJs = fs.readFileSync(serverPath, 'utf8');
 
 assert(serverJs.includes("const currentStockBase = Math.round((parseFloat(item.stock) || 0) * 100) / 100"), "Server stock is the Zoho base-unit balance");
-assert(serverJs.includes("Math.round((line.quantity * sellRatio) * 100) / 100"), "Server must support 2 decimal precision on requestedBase");
-assert(serverJs.includes("const soldBase = Math.round((line.quantity * sellRatio) * 100) / 100"), "A carton sale must deduct base units, not a fraction of the balance");
+assert(serverJs.includes("const requestedBase = soldBaseQuantity(item, line)"), "Server must convert a sale into base units before checking stock");
+assert(serverJs.includes("const soldBase = soldBaseQuantity(item, line)"), "A carton sale must deduct base units, not a fraction of the balance");
+assert(serverJs.includes("replaceStockFromZoho(it, newStock)"), "Zoho pull must replace local stock instead of adding or multiplying it");
+assert(serverJs.includes("applyPendingReservations(catalog, pendingSales)"), "Unsynced local sales must stay deducted after a Zoho pull");
 assert(!serverJs.includes("currentStockBulk * bulkRatio"), "Server must not multiply the base balance by the carton factor");
 assert(indexHtml.includes("function availableBaseStock(it)"), "Register must read stock as base units");
 assert(!indexHtml.includes("rawBulk * bulkRatio") && !indexHtml.includes("rawBulk * ratio"), "Register must not multiply on-hand stock by the carton factor");

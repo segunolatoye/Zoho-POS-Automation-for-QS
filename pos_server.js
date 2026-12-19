@@ -8,6 +8,13 @@ const { spawn, execSync } = require('child_process');
 const hardwarePrinter = require('./modules/hardware_printer');
 const backupManager = require('./modules/backup_manager');
 const updateEngine = require('./scripts/update_pos');
+const {
+  parseZohoStock,
+  soldBaseQuantity,
+  replaceStockFromZoho,
+  applyPendingReservations,
+  mergePulledCatalog
+} = require('./modules/stock_balance');
 
 // Registered once. A second pair used to sit at the bottom of this file and logged the same crash twice.
 process.on('uncaughtException', (err) => {
@@ -382,9 +389,8 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
   const itemId = String(z.item_id);
   const name = z.name || 'Unnamed Product';
   const category = z.category_name || 'GENERAL';
-  const stock = z.stock_on_hand !== undefined && z.stock_on_hand !== null
-    ? Number(z.stock_on_hand)
-    : (z.available_stock !== undefined && z.available_stock !== null ? Number(z.available_stock) : 0);
+  const parsedStock = parseZohoStock(z);
+  const stock = parsedStock !== null ? parsedStock : 0;
   const retailPrice = Number(z.rate) || 0;
   const costPrice = Number(z.purchase_rate) || 0;
   const upc = String(z.upc || '').trim();
@@ -504,6 +510,7 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
     retail_price: retailPrice,
     carton_price: cartonPrice,
     stock,
+    stock_on_hand: stock,
     upc,
     sku,
     units,
@@ -634,13 +641,10 @@ async function pullCloudDataFromZoho() {
       if (catalogMap.has(itemId)) {
         const it = catalogMap.get(itemId);
 
-        // Update live stock
-        const newStock = z.stock_on_hand !== undefined && z.stock_on_hand !== null
-          ? Number(z.stock_on_hand)
-          : (z.available_stock !== undefined && z.available_stock !== null ? Number(z.available_stock) : null);
-
-        if (newStock !== null && !isNaN(newStock)) {
-          it.stock = newStock;
+        // Replace local stock with Zoho's base-unit balance. Do not add, and do not multiply by carton size.
+        const newStock = parseZohoStock(z);
+        if (newStock !== null) {
+          replaceStockFromZoho(it, newStock);
           updatedStockCount++;
         }
 
@@ -671,6 +675,15 @@ async function pullCloudDataFromZoho() {
         newItemsAdded++;
       }
     }
+
+    // Re-read the live catalog so a sale made during this pull is not overwritten,
+    // then replace stock with Zoho and keep unsynced local sales deducted.
+    const liveCatalog = fs.existsSync(CATALOG_PATH) ? safeReadJson(CATALOG_PATH, catalog) : catalog;
+    catalog = mergePulledCatalog(liveCatalog, catalog);
+    const pendingSales = fs.existsSync(QUEUE_PATH)
+      ? safeReadJson(QUEUE_PATH, []).filter(s => s.status === 'PENDING_SYNC')
+      : [];
+    applyPendingReservations(catalog, pendingSales);
 
     // Atomically write updated catalog
     const tmpCat = `${CATALOG_PATH}.tmp`;
@@ -727,15 +740,13 @@ async function executePullSync(reason = 'scheduled') {
 
   syncState.isSyncing = true;
   try {
-    const res = await pullCloudDataFromZoho();
-
-    // Check if there are queued offline sales that need pushing
+    // Push first so Zoho already includes local sales before stock is pulled back.
     try {
       if (fs.existsSync(QUEUE_PATH)) {
         const queue = safeReadJson(QUEUE_PATH, []);
         const pending = queue.filter(q => q.status === 'PENDING_SYNC');
         if (pending.length > 0) {
-          writeSyncLog('INFO', `Auto-Push: Found ${pending.length} pending offline sales. Pushing to Zoho Books...`);
+          writeSyncLog('INFO', `Auto-Push: Found ${pending.length} pending offline sales. Pushing to Zoho Books before inventory pull...`);
           const pushRes = await syncOfflineSalesToZoho();
           writeSyncLog('SUCCESS', `Auto-Push: ${pushRes.message}`);
         }
@@ -744,6 +755,7 @@ async function executePullSync(reason = 'scheduled') {
       writeSyncLog('WARN', `Auto-Push warning: ${pushErr.message}`);
     }
 
+    const res = await pullCloudDataFromZoho();
     return res;
   } catch (err) {
     writeSyncLog('ERROR', `Pull sync failed: ${err.message}`);
@@ -802,7 +814,7 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
     session = await createZohoSession();
     const { context, page, frame, headers, invOrgId } = session;
     const paymentModeMap = {
-      'Cash': { mode: 'Cash', accountId: '1560234000000000361' }, // Petty Cash
+      'Cash': { mode: 'Cash', accountId: '1560234000000000358' }, // Undeposited Funds
       'Moniepoint POS': { mode: 'POS', accountId: '1560234000000114266' }, // Moniepoint
       'Moniepoint': { mode: 'POS', accountId: '1560234000000114266' },
       'First Bank Transfer': { mode: 'Bank Transfer', accountId: '1560234000000192002' }, // First Bank
@@ -1604,15 +1616,7 @@ const server = http.createServer(async (req, res) => {
           const item = catalog.find(i => String(i.id) === String(line.item_id));
           if (item) {
             const currentStockBase = Math.round((parseFloat(item.stock) || 0) * 100) / 100;
-
-            let sellRatio = 1;
-            if (line.unit) {
-              const soldUnit = (item.units || []).find(u => u.unit_symbol === line.unit || u.name === line.unit);
-              if (soldUnit) {
-                sellRatio = soldUnit.is_base ? 1 : (soldUnit.conversion_ratio > 1 ? soldUnit.conversion_ratio : (soldUnit.units_per_bulk || (soldUnit.conversion_ratio > 0 && soldUnit.conversion_ratio < 1 ? Math.round(1 / soldUnit.conversion_ratio) : 1)));
-              }
-            }
-            const requestedBase = Math.round((line.quantity * sellRatio) * 100) / 100;
+            const requestedBase = soldBaseQuantity(item, line);
 
             if (currentStockBase <= 0) {
               res.writeHead(400);
@@ -1635,14 +1639,7 @@ const server = http.createServer(async (req, res) => {
         for (const line of (saleData.line_items || [])) {
           const item = catalog.find(i => String(i.id) === String(line.item_id));
           if (item) {
-            let sellRatio = 1;
-            if (line.unit) {
-              const soldUnit = (item.units || []).find(u => u.unit_symbol === line.unit || u.name === line.unit);
-              if (soldUnit) {
-                sellRatio = soldUnit.is_base ? 1 : (soldUnit.conversion_ratio > 1 ? soldUnit.conversion_ratio : (soldUnit.units_per_bulk || (soldUnit.conversion_ratio > 0 && soldUnit.conversion_ratio < 1 ? Math.round(1 / soldUnit.conversion_ratio) : 1)));
-              }
-            }
-            const soldBase = Math.round((line.quantity * sellRatio) * 100) / 100;
+            const soldBase = soldBaseQuantity(item, line);
             item.stock = Math.max(0, Math.round(((parseFloat(item.stock) || 0) - soldBase) * 100) / 100);
           }
         }
