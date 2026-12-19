@@ -102,6 +102,9 @@ function itemConversions(item, unitGroups, liveItem) {
 
 function getUnitRatio(unit) {
   if (!unit || unit.is_base) return 1;
+  if (unit.is_sub_unit && unit.conversion_ratio > 0 && unit.conversion_ratio < 1) {
+    return unit.conversion_ratio;
+  }
   if (unit.conversion_ratio > 1) return unit.conversion_ratio;
   if (unit.units_per_bulk) return unit.units_per_bulk;
   if (unit.conversion_ratio > 0 && unit.conversion_ratio < 1) {
@@ -164,7 +167,10 @@ function resolveZohoInvoiceLine(item, line, conversions) {
 
   if (isBulk || isFractional) {
     const ratio = isBulk ? getUnitRatio(soldUnit) : 1;
-    const convertedQty = Math.round(billedQty * ratio);
+    const rawQty = billedQty * ratio;
+    const convertedQty = soldUnit?.is_sub_unit
+      ? Math.round(rawQty * 100) / 100
+      : Math.round(rawQty);
     if (convertedQty > 0) {
       itemLine.quantity = convertedQty;
       itemLine.rate = roundMoney(billedTotal / convertedQty);

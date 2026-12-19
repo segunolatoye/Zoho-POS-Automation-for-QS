@@ -1874,7 +1874,7 @@ function getEmergencySalesQueue() {
 // Load from server with persistent standalone offline fallback
 async function loadCatalog() {
   try {
-    const r = await fetch('/api/catalog');
+    const r = await fetch('/api/catalog', { cache: 'no-store' });
     if (r.ok) {
       state.items = await r.json();
       try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(e) {}
@@ -1947,8 +1947,11 @@ async function loadQueueStatus() {
       state.syncInfo = sRes.sync_info;
       if (prevSyncTime && sRes.sync_info.last_sync_time && prevSyncTime !== sRes.sync_info.last_sync_time) {
         Promise.all([
-          fetch('/api/catalog').then(r => r.json()).then(items => { state.items = items; }),
-          fetch('/api/customers').then(r => r.json()).then(custs => { state.customers = custs; })
+          fetch('/api/catalog', { cache: 'no-store' }).then(r => r.json()).then(items => {
+            state.items = items;
+            try { localStorage.setItem('qs_cached_catalog', JSON.stringify(items)); } catch(e) {}
+          }),
+          fetch('/api/customers', { cache: 'no-store' }).then(r => r.json()).then(custs => { state.customers = custs; })
         ]).then(() => {
           const active = document.activeElement;
           const isSearching = active && (active.id === 'q' || active.id === 'price-q' || (active.classList && active.classList.contains('price-inp')));
@@ -2622,7 +2625,7 @@ function goView(v) {
 
 async function refreshCatalogForPrices() {
   try {
-    const r = await fetch('/api/catalog');
+    const r = await fetch('/api/catalog', { cache: 'no-store' });
     if (!r.ok) return;
     state.items = await r.json();
     try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(e) {}
@@ -5089,6 +5092,7 @@ async function triggerPullSync() {
   if (state.pulling) return;
   state.pulling = true;
   renderTop();
+  renderNav();
   renderMain();
 
   try {
@@ -5098,7 +5102,8 @@ async function triggerPullSync() {
     if (res.success) {
       await loadCatalog();
       await loadCustomers();
-      renderMain();
+      if (state.view === 'prices') renderPriceEditorView();
+      else renderMain();
       toast('✅ ' + (res.message || 'Synced items & customers successfully!'));
     } else {
       toast('⚠️ ' + (res.message || 'Failed to pull from Zoho'));
@@ -5108,6 +5113,7 @@ async function triggerPullSync() {
   } finally {
     state.pulling = false;
     renderTop();
+    renderNav();
     renderMain();
   }
 }

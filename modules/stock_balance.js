@@ -24,6 +24,9 @@ function getSellRatio(item, line) {
   const soldUnit = (item?.units || []).find(u => u.unit_symbol === line.unit || u.name === line.unit);
   if (!soldUnit) return 1;
   if (soldUnit.is_base) return 1;
+  if (soldUnit.is_sub_unit && soldUnit.conversion_ratio > 0 && soldUnit.conversion_ratio < 1) {
+    return soldUnit.conversion_ratio;
+  }
   if (soldUnit.conversion_ratio > 1) return soldUnit.conversion_ratio;
   if (soldUnit.units_per_bulk) return soldUnit.units_per_bulk;
   if (soldUnit.conversion_ratio > 0 && soldUnit.conversion_ratio < 1) {
