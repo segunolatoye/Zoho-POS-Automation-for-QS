@@ -1706,6 +1706,15 @@ let state = {
   lanIp: '192.168.100.18',
   lanUrl: 'http://192.168.100.18:3001',
   installedPrinters: [],
+  storeConfig: {
+    store_code: 'KETERE',
+    store_name: 'QUALITY SUPERSTORES',
+    branch_label: 'Ketere Branch',
+    address: '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State',
+    receipt_prefix: 'QS',
+    zoho_location_id: '1560234000000095116',
+    zoho_location_name: 'KETERE'
+  },
   pp: {
     destination: 'direct', // 'direct' (Silent thermal print without dialog) or 'browser' (Manual print dialog)
     autoPrint: true,
@@ -1860,6 +1869,27 @@ function calcTotals() {
   const disc = (sub * state.disc) / 100;
   const total = sub - disc;
   return { sub, n, disc, total };
+}
+
+async function loadStoreConfig() {
+  try {
+    const cached = JSON.parse(localStorage.getItem('qs_store_config') || 'null');
+    if (cached && cached.receipt_prefix) Object.assign(state.storeConfig, cached);
+  } catch (e) {}
+  try {
+    const r = await fetch('/api/store-config', { cache: 'no-store' });
+    if (r.ok) {
+      const cfg = await r.json();
+      if (cfg && cfg.receipt_prefix) {
+        Object.assign(state.storeConfig, cfg);
+        localStorage.setItem('qs_store_config', JSON.stringify(cfg));
+        if (cfg.store_name) state.pp.companyName = cfg.store_name;
+        if (cfg.address) state.pp.address = cfg.address;
+        if (cfg.branch_label) state.pp.branch = cfg.branch_label.toUpperCase();
+        if (state.isLocked) renderLockScreen();
+      }
+    }
+  } catch (e) {}
 }
 
 // Emergency Standalone Queue Accessors
@@ -2072,8 +2102,8 @@ function renderLockScreen() {
   el.innerHTML = `
     <div class="pin-card" id="pin-card">
       <div class="pin-logo">Q</div>
-      <h2 style="margin:8px 0 2px;font-size:18px;font-weight:800;letter-spacing:-0.5px">Quality Superstores</h2>
-      <p style="margin:0 0 16px;color:var(--mute);font-size:12px">Ketere Branch • Cash Register Locked</p>
+      <h2 style="margin:8px 0 2px;font-size:18px;font-weight:800;letter-spacing:-0.5px">${escapeHtml(state.storeConfig?.store_name || 'Quality Superstores')}</h2>
+      <p style="margin:0 0 16px;color:var(--mute);font-size:12px">${escapeHtml(state.storeConfig?.branch_label || 'Ketere Branch')} • Cash Register Locked</p>
 
       <div class="pin-dots">
         <span class="pdot ${pin.length >= 1 ? 'filled' : ''}"></span>
@@ -3677,7 +3707,8 @@ function saveEmergencyStandaloneSale(payload) {
   localStorage.setItem(seqKey, String(seq));
 
   const timeStamp = Date.now().toString(36).slice(-4).toUpperCase();
-  const orderId = `QS-EMG-${termClean}-${timeStamp}-${String(seq).padStart(3, '0')}`;
+  const receiptPrefix = (state.storeConfig?.receipt_prefix || 'QS').replace(/-+$/, '');
+  const orderId = `${receiptPrefix}-EMG-${termClean}-${timeStamp}-${String(seq).padStart(3, '0')}`;
   const tiller = state.user?.name || 'Staff';
 
   const emgSale = {
@@ -6663,8 +6694,8 @@ function tickZReportHTML(report, p) {
 
   return `
     <div class="rc ${paperClass}">
-      <div class="rc-c rc-b" style="font-size:13px;letter-spacing:0.5px">QUALITY SUPERSTORES</div>
-      <div class="rc-c" style="font-size:9.5px;margin-top:1px">16, Ogo Oluwa St, Ketere Market, Sango, Ogun State</div>
+      <div class="rc-c rc-b" style="font-size:13px;letter-spacing:0.5px">${escapeHtml(p.companyName || state.storeConfig?.store_name || 'QUALITY SUPERSTORES')}</div>
+      <div class="rc-c" style="font-size:9.5px;margin-top:1px">${escapeHtml(p.address || state.storeConfig?.address || '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State')}</div>
       <div class="rc-c rc-b" style="font-size:11px;margin:3px 0">*** SHIFT CLOSE / Z-REPORT ***</div>
       <hr class="rc-hr">
       <div class="rc-r" style="font-size:9.5px"><span>Report ID:</span><span>${report.report_id || 'N/A'}</span></div>
@@ -6877,6 +6908,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       reg.update();
     }).catch(e => console.warn('PWA SW notice:', e));
   }
+  await loadStoreConfig();
   await initTerminal();
   renderTop();
   renderNav();

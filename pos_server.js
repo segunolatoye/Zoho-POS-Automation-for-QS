@@ -21,6 +21,13 @@ const {
   applyMatchingConversionIds,
   resolveZohoInvoiceLine
 } = require('./modules/zoho_invoice_units');
+const {
+  loadStoreConfig,
+  formatOrderNumber,
+  parseOrderNumber,
+  buildPaymentModeMap,
+  publicStoreConfig
+} = require('./modules/store_config');
 
 // Registered once. A second pair used to sit at the bottom of this file and logged the same crash twice.
 process.on('uncaughtException', (err) => {
@@ -69,6 +76,8 @@ const UNIT_GROUPS_PATH = path.join(DATA_DIR, 'unit_groups_cache.json');
 const SHIFTS_PATH = path.join(DATA_DIR, 'shift_reports.json');
 const ACTIVE_SHIFTS_PATH = path.join(DATA_DIR, 'active_shifts.json');
 const ORDER_SEQUENCE_PATH = path.join(DATA_DIR, 'order_sequence.json');
+const STORE_CONFIG = loadStoreConfig(DATA_DIR);
+console.log(`[StoreConfig] Active store: ${STORE_CONFIG.store_name} (${STORE_CONFIG.zoho_location_name} / ${STORE_CONFIG.zoho_location_id}) | Prefix: ${STORE_CONFIG.receipt_prefix}-`);
 
 // Bulletproof JSON reader: strips UTF-8 & UTF-16 Byte Order Marks (BOM) and handles corruption gracefully
 function safeReadJson(filePath, fallback = null) {
@@ -100,29 +109,28 @@ function withSaleLock(fn) {
 
 // Atomic monotonic sequence counter: guarantees strictly sequential, unique order IDs across all stations
 function getNextOrderId(terminalId = 'TERM-01') {
+  const prefix = STORE_CONFIG.receipt_prefix;
   let currentMax = 0;
   const seqData = safeReadJson(ORDER_SEQUENCE_PATH, {});
-  if (seqData && typeof seqData.last_order_num === 'number') {
+  if (seqData && typeof seqData.last_order_num === 'number' && (!seqData.receipt_prefix || seqData.receipt_prefix === prefix)) {
     currentMax = seqData.last_order_num;
   }
   const q = safeReadJson(QUEUE_PATH, []);
   if (Array.isArray(q)) {
     for (const s of q) {
-      const m = (s.order_id || s.receipt_number || '').match(/QS-(\d+)/i);
-      if (m) {
-        const num = parseInt(m[1], 10);
-        if (num > currentMax) currentMax = num;
-      }
+      const num = parseOrderNumber(prefix, s.order_id || s.receipt_number);
+      if (num !== null && num > currentMax) currentMax = num;
     }
   }
   const nextNum = currentMax + 1;
   fs.writeFileSync(ORDER_SEQUENCE_PATH, JSON.stringify({
+    receipt_prefix: prefix,
     last_order_num: nextNum,
     updated_at: new Date().toISOString(),
     last_terminal: terminalId
   }, null, 2), 'utf8');
 
-  return `QS-${String(nextNum).padStart(5, '0')}`;
+  return formatOrderNumber(prefix, nextNum);
 }
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -139,18 +147,16 @@ if (!fs.existsSync(USERS_INIT_PATH)) {
 if (!fs.existsSync(CATALOG_PATH)) fs.writeFileSync(CATALOG_PATH, JSON.stringify([], null, 2), 'utf8');
 if (!fs.existsSync(CUSTOMERS_PATH)) fs.writeFileSync(CUSTOMERS_PATH, JSON.stringify([], null, 2), 'utf8');
 if (!fs.existsSync(ORDER_SEQUENCE_PATH)) {
+  const prefix = STORE_CONFIG.receipt_prefix;
   let initialMax = 0;
   const q = safeReadJson(QUEUE_PATH, []);
   if (Array.isArray(q)) {
     for (const s of q) {
-      const m = (s.order_id || s.receipt_number || '').match(/QS-(\d+)/i);
-      if (m) {
-        const num = parseInt(m[1], 10);
-        if (num > initialMax) initialMax = num;
-      }
+      const num = parseOrderNumber(prefix, s.order_id || s.receipt_number);
+      if (num !== null && num > initialMax) initialMax = num;
     }
   }
-  fs.writeFileSync(ORDER_SEQUENCE_PATH, JSON.stringify({ last_order_num: initialMax, updated_at: new Date().toISOString() }, null, 2), 'utf8');
+  fs.writeFileSync(ORDER_SEQUENCE_PATH, JSON.stringify({ receipt_prefix: prefix, last_order_num: initialMax, updated_at: new Date().toISOString() }, null, 2), 'utf8');
 }
 
 function formatLocalTime(d = new Date()) {
@@ -309,7 +315,7 @@ async function createZohoSession() {
 
   try {
     const page = context.pages().length > 0 ? context.pages()[0] : await context.newPage();
-    const invOrgId = '943392252';
+    const invOrgId = STORE_CONFIG.zoho_org_id || '943392252';
 
     try {
       await page.goto(`https://pos.zoho.com/qualitysuperstores/index.do/zxapp/posapi/app/${invOrgId}?embeddingService=pos#/home/inventory-dashboard`, { waitUntil: 'domcontentloaded', timeout: 45000 });
@@ -655,6 +661,40 @@ async function pullCloudDataFromZoho() {
       }
     }
 
+    // 3b. Pull location-specific stock balances so each store sees ONLY its own shelf stock
+    const locationStockMap = new Map();
+    if (STORE_CONFIG.zoho_location_id) {
+      let sumPage = 1;
+      let hasMoreSummary = true;
+      while (hasMoreSummary && sumPage <= 15) {
+        try {
+          const sRes = await frame.evaluate(async ({ url, h }) => {
+            const r = await fetch(url, { headers: h });
+            return await r.json();
+          }, {
+            url: `/posapi/api/v1/reports/inventorysummary?organization_id=${invOrgId}&location_id=${encodeURIComponent(STORE_CONFIG.zoho_location_id)}&page=${sumPage}&per_page=200`,
+            h: headers
+          });
+          const rows = sRes?.inventory?.[0]?.item_details;
+          if (sRes && sRes.code === 0 && Array.isArray(rows) && rows.length > 0) {
+            for (const row of rows) {
+              if (row.item_id !== undefined && row.quantity_available !== undefined && row.quantity_available !== null) {
+                locationStockMap.set(String(row.item_id), Number(row.quantity_available));
+              }
+            }
+            hasMoreSummary = Boolean(sRes.page_context?.has_more_page);
+            sumPage++;
+          } else {
+            break;
+          }
+        } catch (sumErr) {
+          console.warn('[Pull] Location stock summary fetch error:', sumErr.message);
+          break;
+        }
+      }
+      console.log(`[Pull] Loaded location stock for ${STORE_CONFIG.zoho_location_name} (${STORE_CONFIG.zoho_location_id}): ${locationStockMap.size} item(s).`);
+    }
+
     // Build map of existing catalog items
     let catalog = [];
     if (fs.existsSync(CATALOG_PATH)) {
@@ -667,11 +707,12 @@ async function pullCloudDataFromZoho() {
 
     for (const z of allZohoItems) {
       const itemId = String(z.item_id);
+      const locStock = locationStockMap.has(itemId) ? locationStockMap.get(itemId) : null;
       if (catalogMap.has(itemId)) {
         const it = catalogMap.get(itemId);
 
-        // Replace local stock with Zoho's base-unit balance. Do not add, and do not multiply by carton size.
-        const newStock = parseZohoStock(z);
+        // Replace local stock with this store's base-unit balance in Zoho. Do not add, and do not multiply by carton size.
+        const newStock = locStock !== null ? locStock : parseZohoStock(z);
         if (newStock !== null) {
           replaceStockFromZoho(it, newStock);
           updatedStockCount++;
@@ -704,7 +745,8 @@ async function pullCloudDataFromZoho() {
         applyMatchingConversionIds(it, itemConversions(it, unitGroups, z));
       } else if (z.status === 'active') {
         // Discovered NEW ITEM created in Zoho!
-        const newItem = buildCatalogItemFromZoho(z, unitGroupsMap);
+        const zScoped = locStock !== null ? { ...z, stock_on_hand: locStock, available_stock: locStock } : z;
+        const newItem = buildCatalogItemFromZoho(zScoped, unitGroupsMap);
         catalog.push(newItem);
         catalogMap.set(itemId, newItem);
         newItemsAdded++;
@@ -848,17 +890,8 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
   try {
     session = await createZohoSession();
     const { context, page, frame, headers, invOrgId } = session;
-    const paymentModeMap = {
-      'Cash': { mode: 'Cash', accountId: '1560234000000000358' }, // Undeposited Funds
-      'Moniepoint POS': { mode: 'POS', accountId: '1560234000000114266' }, // Moniepoint
-      'Moniepoint': { mode: 'POS', accountId: '1560234000000114266' },
-      'First Bank Transfer': { mode: 'Bank Transfer', accountId: '1560234000000192002' }, // First Bank
-      'First Bank': { mode: 'Bank Transfer', accountId: '1560234000000192002' },
-      'Card': { mode: 'Card', accountId: '1560234000000114266' },
-      'POS': { mode: 'POS', accountId: '1560234000000114266' },
-      'Bank Transfer': { mode: 'Bank Transfer', accountId: '1560234000000192002' },
-      'Transfer': { mode: 'Bank Transfer', accountId: '1560234000000192002' }
-    };
+    const storeLocationId = STORE_CONFIG.zoho_location_id;
+    const paymentModeMap = buildPaymentModeMap(STORE_CONFIG);
 
     let syncedCount = 0;
 
@@ -943,13 +976,17 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
           const liveItem = await loadLiveItem(l.item_id);
           if (item && liveItem?.unit) item.zoho_unit = liveItem.unit;
           const conversions = itemConversions(item, unitGroups, liveItem);
-          invoiceLines.push(resolveZohoInvoiceLine(item, l, conversions));
+          const resolved = resolveZohoInvoiceLine(item, l, conversions);
+          if (storeLocationId) resolved.location_id = storeLocationId;
+          invoiceLines.push(resolved);
         }
 
         const invPayload = {
           customer_id: targetCustomerId,
           date: sale.date,
           due_date: sale.date,
+          ...(storeLocationId ? { location_id: storeLocationId } : {}),
+          transaction_rounding_type: 'no_rounding',
           reference_number: sale.receipt_number,
           salesperson_name: sale.tilled_by || sale.salesperson || '',
           notes: (sale.customer_name && !/walk\s*[-]?\s*in/i.test(sale.customer_name) && targetCustomerId === '1560234000000095179')
@@ -983,7 +1020,9 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
               ...invPayload,
               line_items: sale.line_items.map(l => {
                 const item = catalog.find(i => String(i.id) === String(l.item_id));
-                return resolveZohoInvoiceLine(item, l, []);
+                const resolved = resolveZohoInvoiceLine(item, l, []);
+                if (storeLocationId) resolved.location_id = storeLocationId;
+                return resolved;
               })
             };
             const retryRes = await frame.evaluate(async ({ url, h, b }) => {
@@ -1057,6 +1096,7 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
               amount: splitAmt,
               date: sale.date,
               account_id: payCfg.accountId,
+              ...(storeLocationId ? { location_id: storeLocationId } : {}),
               reference_number: paymentList.length > 1 ? `${sale.receipt_number}-${i + 1}` : sale.receipt_number,
               invoices: [{ invoice_id: inv.invoice_id, amount_applied: splitAmt }]
             };
@@ -1397,6 +1437,12 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(500);
       return res.end(JSON.stringify({ success: false, message: err.message }));
     }
+  }
+
+  // 0. GET /api/store-config (Per-branch identity, receipt prefix, and Zoho location)
+  if (req.method === 'GET' && pathname === '/api/store-config') {
+    res.writeHead(200);
+    return res.end(JSON.stringify(publicStoreConfig(STORE_CONFIG)));
   }
 
   // 1. GET /api/catalog
@@ -2027,7 +2073,9 @@ const server = http.createServer(async (req, res) => {
       const buffer = hardwarePrinter.formatEscPosReceipt(sale, {
         paper: body.paper || '80',
         copies: parseInt(body.copies, 10) || 2,
-        kickDrawer: kickDrawer
+        kickDrawer: kickDrawer,
+        storeName: STORE_CONFIG.store_name,
+        storeAddress: STORE_CONFIG.address
       });
 
       const result = await hardwarePrinter.printDirect(printerName, buffer);
@@ -2269,7 +2317,9 @@ const server = http.createServer(async (req, res) => {
       const printerName = body.printer_name || '';
       const buffer = hardwarePrinter.formatEscPosZReport(report, {
         paper: body.paper || '80',
-        copies: parseInt(body.copies, 10) || 2
+        copies: parseInt(body.copies, 10) || 2,
+        storeName: STORE_CONFIG.store_name,
+        storeAddress: STORE_CONFIG.address
       });
       const result = await hardwarePrinter.printDirect(printerName, buffer);
       res.writeHead(result.success ? 200 : 500);

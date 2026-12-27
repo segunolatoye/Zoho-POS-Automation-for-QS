@@ -361,6 +361,73 @@ try {
   assert(false, `3-unit Lipton test failed: ${e.message}`);
 }
 
+// 12. A Zoho conversion with the wrong ratio must not be trusted (GINGER UP: Zoho says 1 pack = 0.05 pcs)
+try {
+  const { resolveZohoInvoiceLine, applyMatchingConversionIds } = require('../modules/zoho_invoice_units');
+  const gingerUp = {
+    id: '1560234000000300001',
+    name: 'GINGER UP 12OML BY 20',
+    zoho_unit: 'pcs',
+    units: [
+      { name: 'pcs', unit_symbol: 'pcs', price: 1000, is_base: true, conversion_ratio: 1 },
+      { name: 'pack', unit_symbol: 'pack', price: 20000, is_base: false, conversion_ratio: 20 }
+    ]
+  };
+  const invertedPack = [{ unit_conversion_id: 'inverted-pack', target_unit: 'pack', conversion_rate: 0.05 }];
+  const packLine = resolveZohoInvoiceLine(gingerUp, { item_id: gingerUp.id, name: gingerUp.name, unit: 'pack', quantity: 1, rate: 20000 }, invertedPack);
+  assert(!packLine.unit_conversion_id, 'Pack sale ignores a Zoho pack conversion with the wrong ratio');
+  assert(packLine.quantity === 20 && packLine.rate === 1000, 'Pack sale posts 20 pieces at ₦1,000 when Zoho ratio is wrong');
+
+  const correctPack = [{ unit_conversion_id: 'good-pack', target_unit: 'pack', conversion_rate: 20 }];
+  const goodLine = resolveZohoInvoiceLine(gingerUp, { item_id: gingerUp.id, name: gingerUp.name, unit: 'pack', quantity: 1, rate: 20000 }, correctPack);
+  assert(goodLine.unit_conversion_id === 'good-pack' && goodLine.quantity === 1, 'Pack sale still uses a Zoho pack conversion with the right ratio');
+
+  const stamped = applyMatchingConversionIds(JSON.parse(JSON.stringify(gingerUp)), invertedPack);
+  assert(!stamped.units.find(u => u.unit_symbol === 'pack').unit_conversion_id, 'Catalog does not store a conversion ID whose ratio disagrees');
+} catch (e) {
+  assert(false, `Wrong-ratio conversion test failed: ${e.message}`);
+}
+
+// 13. Multi-store isolation (KETERE vs FADINA HQ)
+try {
+  const {
+    normalizeStoreConfig,
+    formatOrderNumber,
+    parseOrderNumber,
+    buildPaymentModeMap
+  } = require('../modules/store_config');
+
+  const ketere = normalizeStoreConfig(null);
+  assert(ketere.receipt_prefix === 'QS', 'Default store falls back to QS prefix for Ketere');
+  assert(ketere.zoho_location_id === '1560234000000095116', 'Default store falls back to KETERE location ID');
+
+  const fadina = normalizeStoreConfig({
+    store_code: 'FADINA',
+    store_name: 'QUALITY SUPERSTORES',
+    branch_label: 'Fadina HQ Branch',
+    address: 'Fadina HQ',
+    receipt_prefix: 'FAD-',
+    zoho_location_id: '1560234000000095444',
+    zoho_location_name: 'FADINA HQ',
+    payment_accounts: {
+      Cash: 'fadina-cash-acct',
+      'Moniepoint POS': 'fadina-moniepoint-acct',
+      'First Bank Transfer': '1560234000000192002'
+    }
+  });
+  assert(fadina.receipt_prefix === 'FAD', 'Trailing hyphen in receipt_prefix is normalized');
+  assert(formatOrderNumber(fadina.receipt_prefix, 1) === 'FAD-00001', 'Fadina HQ formats receipt numbers as FAD-00001');
+  assert(parseOrderNumber(fadina.receipt_prefix, 'FAD-00042') === 42, 'Fadina sequence parser reads FAD- numbers');
+  assert(parseOrderNumber(fadina.receipt_prefix, 'QS-00999') === null, 'Fadina sequence parser ignores Ketere QS- numbers');
+
+  const fadPay = buildPaymentModeMap(fadina);
+  assert(fadPay['Cash'].accountId === 'fadina-cash-acct', 'Fadina Cash routes to Fadina cash account');
+  assert(fadPay['Moniepoint POS'].accountId === 'fadina-moniepoint-acct', 'Fadina Moniepoint POS routes to Fadina Moniepoint account');
+  assert(fadPay['Cash'].accountId !== buildPaymentModeMap(ketere)['Cash'].accountId, 'Ketere and Fadina cash accounts stay isolated');
+} catch (e) {
+  assert(false, `Multi-store isolation test failed: ${e.message}`);
+}
+
 console.log('\n====================================================');
 if (failed) {
   console.error('❌ CI TEST SUITE FAILED. Fix errors before deployment.');

@@ -92,9 +92,9 @@ function formatSingleEscPosReceipt(sale, options = {}) {
   // Header
   p += CMD.ALIGN_CENTER;
   p += CMD.BOLD_ON + CMD.DOUBLE_HEIGHT_ON;
-  p += 'QUALITY SUPERSTORES\n';
+  p += `${options.storeName || 'QUALITY SUPERSTORES'}\n`;
   p += CMD.NORMAL_TEXT;
-  p += '16, Ogo Oluwa St, Ketere Market,\nSango, Ogun State\n';
+  p += `${options.storeAddress || '16, Ogo Oluwa St, Ketere Market,\nSango, Ogun State'}\n`;
   p += 'Tel: +234 803 000 0000\n';
   if (options.copyLabel) {
     p += CMD.BOLD_ON + `*** ${options.copyLabel} ***\n` + CMD.BOLD_OFF;
@@ -226,9 +226,9 @@ function formatSingleEscPosZReport(report, options = {}) {
   // Header
   p += CMD.ALIGN_CENTER;
   p += CMD.BOLD_ON + CMD.DOUBLE_HEIGHT_ON;
-  p += 'QUALITY SUPERSTORES\n';
+  p += `${options.storeName || 'QUALITY SUPERSTORES'}\n`;
   p += CMD.NORMAL_TEXT;
-  p += '16, Ogo Oluwa St, Ketere Market,\nSango, Ogun State\n';
+  p += `${options.storeAddress || '16, Ogo Oluwa St, Ketere Market,\nSango, Ogun State'}\n`;
   p += CMD.BOLD_ON;
   p += '*** SHIFT CLOSE / Z-REPORT ***\n';
   if (options.copyLabel) {

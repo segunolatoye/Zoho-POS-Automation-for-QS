@@ -123,6 +123,15 @@ function findSoldUnit(item, soldUnitName) {
   ) || null;
 }
 
+// Zoho has conversions set up backwards (e.g. 1 pack = 0.05 pcs), which silently deducts
+// a fraction of the stock and books a fraction of the cost per bulk sale.
+function conversionRatioMatches(conv, unit) {
+  const zohoRate = Number(conv?.conversion_rate);
+  if (!(zohoRate > 0)) return true;
+  const localRatio = getUnitRatio(unit);
+  return Math.abs(zohoRate - localRatio) < 1e-6;
+}
+
 function applyMatchingConversionIds(item, conversions) {
   if (!item || !Array.isArray(item.units)) return item;
   // Zoho list endpoints omit conversions; without them we cannot tell a stale ID from a valid one.
@@ -133,7 +142,7 @@ function applyMatchingConversionIds(item, conversions) {
       continue;
     }
     const match = findMatchingConversion(conversions, unit.unit_symbol || unit.name);
-    unit.unit_conversion_id = match?.unit_conversion_id || '';
+    unit.unit_conversion_id = match && conversionRatioMatches(match, unit) ? (match.unit_conversion_id || '') : '';
   }
   return item;
 }
@@ -158,8 +167,10 @@ function resolveZohoInvoiceLine(item, line, conversions) {
   };
 
   // Whole pack/bag/carton sales may use a Zoho conversion only when that conversion
-  // is the same unit printed on the receipt. A pack sale must not take a carton ID.
-  if (isBulk && matchingConv && matchingConv.unit_conversion_id && !isFractional) {
+  // is the same unit printed on the receipt and holds the same number of base units.
+  // A pack sale must not take a carton ID.
+  if (isBulk && matchingConv && matchingConv.unit_conversion_id && !isFractional &&
+      conversionRatioMatches(matchingConv, soldUnit)) {
     itemLine.unit = soldSym;
     itemLine.unit_conversion_id = matchingConv.unit_conversion_id;
     return itemLine;

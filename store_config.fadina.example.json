@@ -1,0 +1,15 @@
+{
+  "store_code": "FADINA",
+  "store_name": "QUALITY SUPERSTORES",
+  "branch_label": "Fadina HQ Branch",
+  "address": "Fadina HQ",
+  "receipt_prefix": "FAD",
+  "zoho_org_id": "943392252",
+  "zoho_location_id": "1560234000000095444",
+  "zoho_location_name": "FADINA HQ",
+  "payment_accounts": {
+    "Cash": "REPLACE_WITH_FADINA_CASH_ACCOUNT_ID",
+    "Moniepoint POS": "REPLACE_WITH_FADINA_MONIEPOINT_ACCOUNT_ID",
+    "First Bank Transfer": "1560234000000192002"
+  }
+}
