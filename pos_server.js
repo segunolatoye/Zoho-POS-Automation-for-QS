@@ -102,10 +102,10 @@ function safeReadJson(filePath, fallback = null) {
   }
 }
 
-// The admin whose ID and PIN came with a request, or undefined.
-function findAdmin(body) {
+// The person whose ID and PIN came with a request, if they hold one of these roles. Otherwise undefined.
+function findStaff(body, roles) {
   return safeReadJson(path.join(DATA_DIR, 'pos_users.json'), []).find(u =>
-    u.role === 'admin' && u.pin && String(u.id) === String(body?.user_id || '') && String(u.pin).trim() === String(body?.pin || '').trim());
+    roles.includes(u.role) && u.pin && String(u.id) === String(body?.user_id || '') && String(u.pin).trim() === String(body?.pin || '').trim());
 }
 
 function writeJsonAtomic(filePath, data) {
@@ -1805,9 +1805,9 @@ const server = http.createServer(async (req, res) => {
         return res.end(JSON.stringify({ success: false, message: 'Method not allowed' }));
       }
       const body = await parseJsonBody(req);
-      if (!findAdmin(body)) {
+      if (!findStaff(body, ['admin', 'finance'])) {
         res.writeHead(403);
-        return res.end(JSON.stringify({ success: false, message: 'Only an admin can open the daily summary.' }));
+        return res.end(JSON.stringify({ success: false, message: 'Only admin and finance can open the daily summary.' }));
       }
       const date = body.date;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
@@ -1891,7 +1891,7 @@ const server = http.createServer(async (req, res) => {
     const reply = (code, body) => { res.writeHead(code); return res.end(JSON.stringify(body)); };
     try {
       const body = await parseJsonBody(req);
-      const admin = findAdmin(body);
+      const admin = findStaff(body, ['admin']);
       if (!admin) return reply(403, { success: false, message: 'Only an admin can change units.' });
 
       const catalog = safeReadJson(CATALOG_PATH, []);

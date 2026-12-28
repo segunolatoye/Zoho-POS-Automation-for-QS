@@ -1,5 +1,5 @@
 // Quality Superstores POS - Offline-First Service Worker
-const CACHE_NAME = 'qs-pos-v5.2';
+const CACHE_NAME = 'qs-pos-v5.3';
 const PRECACHE_URLS = [
   '/',
   '/index.html',

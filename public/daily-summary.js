@@ -7,7 +7,7 @@ const DR_LABEL = {
   not_in_zoho: ['Not in Zoho yet', ''], not_checked: ['Not checked', ''], check: ['Check in Zoho', '']
 };
 
-const canSeeSummary = () => state.user?.role === 'admin';
+const canSeeSummary = () => ['admin', 'finance'].includes(state.user?.role);
 
 const askSummary = (path, date) => fetch(path, {
   method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
@@ -86,7 +86,7 @@ function drNote(d) {
 
 function renderDailySummary() {
   if (!canSeeSummary()) {
-    $('#main').innerHTML = '<div class="page"><h1>Daily summary</h1><p style="color:var(--mute)">Only an admin can open the daily summary.</p></div>';
+    $('#main').innerHTML = '<div class="page"><h1>Daily summary</h1><p style="color:var(--mute)">Only admin and finance can open the daily summary.</p></div>';
     return;
   }
   const d = ds.data;

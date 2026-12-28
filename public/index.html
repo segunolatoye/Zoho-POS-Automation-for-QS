@@ -1597,6 +1597,7 @@ tr:last-child td { border-bottom: 0; }
 <div id="lock-ov" style="display:none"></div>
 
 <script src="/local-units.js"></script>
+<script src="/daily-summary.js"></script>
 <script>
 const NGN = n => '₦' + Math.round(n).toLocaleString('en-NG');
 const T = t => new Date(t).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
@@ -2268,7 +2269,7 @@ function renderNav() {
       <span>Shift / Z-Report</span>
       <kbd>Ctrl+E</kbd>
     </button>
-    ${state.user && state.user.role === 'admin' ? `
+    ${canSeeSummary() ? `
     <button class="${state.view==='summary'?'on':''}" onclick="goView('summary')" title="Total cash, transfer and unpaid sales for a day">
       <i class="fa-solid fa-scale-balanced" style="font-size:13px;width:16px;text-align:center"></i>
       <span>Daily Summary</span>
@@ -2611,7 +2612,7 @@ function goView(v) {
     return;
   }
   if (v === 'summary' && !canSeeSummary()) {
-    toast('Only an admin can open the daily summary.');
+    toast('Only admin and finance can open the daily summary.');
     return;
   }
   state.view = v;
@@ -6912,6 +6913,5 @@ document.addEventListener('DOMContentLoaded', async () => {
   setInterval(loadQueueStatus, 15000);
 });
 </script>
-<script src="/daily-summary.js"></script>
 </body>
 </html>

@@ -303,7 +303,7 @@ const tests = {
     assert.deepStrictEqual([partial.dr_confirmed, partial.dr[0].status, partial.dr[0].owing], [false, 'check', 2000]);
   },
 
-  'only an admin with the right PIN can read the daily summary': async () => {
+  'only admin and finance with the right PIN can read the daily summary': async () => {
     write('offline_sales_queue.json', [makeSale(1)]);
     write('pos_users.json', [{ id: 'a', pin: '1234', role: 'admin' }, { id: 'f', pin: '2345', role: 'finance' }, { id: 'c', pin: '3456', role: 'cashier' }]);
     await new Promise(done => server.server.listen(0, '127.0.0.1', done));
@@ -317,15 +317,18 @@ const tests = {
     });
     try {
       for (const route of ['/api/daily-summary', '/api/daily-summary/check']) {
-        for (const who of [{}, { user_id: 'f', pin: '2345' }, { user_id: 'c', pin: '3456' }, { user_id: 'a', pin: '3456' }, { user_id: 'a' }]) {
+        for (const who of [{}, { user_id: 'f', pin: '3456' }, { user_id: 'c', pin: '3456' }, { user_id: 'a', pin: '3456' }, { user_id: 'a' }]) {
           const [status, text] = await ask('POST', route, who);
           assert.strictEqual(status, 403);
           assert(!text.includes('total'));
         }
       }
       assert.strictEqual((await ask('GET', '/api/daily-summary?date=2026-01-01'))[0], 405);
-      const [status, text] = await ask('POST', '/api/daily-summary', { user_id: 'a', pin: '1234' });
-      assert.deepStrictEqual([status, JSON.parse(text).summary.sales_count], [200, 1]);
+      for (const who of [{ user_id: 'a', pin: '1234' }, { user_id: 'f', pin: '2345' }]) {
+        const [status, text] = await ask('POST', '/api/daily-summary', who);
+        assert.deepStrictEqual([status, JSON.parse(text).summary.sales_count], [200, 1]);
+      }
+      assert.strictEqual((await ask('POST', '/api/catalog/unit', { user_id: 'f', pin: '2345' }))[0], 403); // units stay admin only
     } finally {
       server.server.closeAllConnections();
       await new Promise(done => server.server.close(done));
