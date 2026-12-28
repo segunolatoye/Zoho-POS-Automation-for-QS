@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="/pos_icon_192.png">
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <style>
 :root {
@@ -122,7 +122,7 @@ button { cursor: pointer; transition: all 0.15s ease; }
   height: 100%;
   min-width: 960px;
   display: grid;
-  grid-template-rows: 58px 1fr 38px 28px;
+  grid-template-rows: 58px minmax(0, 1fr) 30px;
 }
 
 /* Modern Top Header */
@@ -282,7 +282,7 @@ button { cursor: pointer; transition: all 0.15s ease; }
 /* Body Layout */
 .body {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 220px minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -758,9 +758,8 @@ button { cursor: pointer; transition: all 0.15s ease; }
 .ln .nm {
   flex: 1;
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
   font-weight: 700;
   font-size: 12.5px;
   color: var(--ink);
@@ -1082,42 +1081,6 @@ input[type=number] {
   filter: grayscale(0.6);
 }
 
-/* Function Keys Bar */
-.fk {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 0 14px;
-  background: var(--panel);
-  border-top: 1px solid var(--line);
-  overflow-x: auto;
-}
-.fk button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-weight: 600;
-  font-size: 11.5px;
-  white-space: nowrap;
-  color: var(--mute);
-}
-.fk button:hover {
-  border-color: var(--brand);
-  color: var(--ink);
-  background: var(--panel);
-}
-.fk kbd {
-  font: 800 10px 'Plus Jakarta Sans', system-ui, sans-serif;
-  border-radius: 4px;
-  padding: 1px 5px;
-  background: var(--brand);
-  color: #FFFFFF;
-}
-
 /* Footer Status Bar */
 .sb {
   display: flex;
@@ -1156,7 +1119,6 @@ input[type=number] {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 20px;
-  max-width: 800px;
 }
 .stat {
   background: var(--panel);
@@ -1417,6 +1379,10 @@ tr:last-child td { border-bottom: 0; }
 .rc-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 4px 0; line-height: 1.35; }
 .rc-tbl th { border-bottom: 1.5px dashed #000; padding: 3px 0; font-weight: 700; font-size: 12px; text-transform: uppercase; }
 .rc-tbl td { padding: 3px 0; vertical-align: top; }
+/* Figures keep the width they need on one line; the item name wraps in the rest. */
+.rc-tbl th, .rc-tbl td { text-align: right; white-space: nowrap; padding-left: 6px !important; }
+.rc-tbl .nm { text-align: left; width: 100%; white-space: normal; overflow-wrap: anywhere; padding-left: 0 !important; }
+.rc .rc-r > span:last-child { text-align: right; overflow-wrap: anywhere; }
 
 #prt { display: none; }
 @media print {
@@ -1467,7 +1433,6 @@ tr:last-child td { border-bottom: 0; }
   .rc-tbl {
     width: 100% !important;
     font-size: 11.5px !important;
-    table-layout: fixed !important;
     margin: 3px 0 !important;
   }
   .rc-tbl th {
@@ -1478,7 +1443,6 @@ tr:last-child td { border-bottom: 0; }
   .rc-tbl td {
     font-size: 11.5px !important;
     padding: 2px 0 !important;
-    word-break: break-word !important;
   }
   .rc hr, .rc .rc-hr {
     border-top: 1px dashed #000 !important;
@@ -1508,7 +1472,7 @@ tr:last-child td { border-bottom: 0; }
 @keyframes toastUp { from { transform: translate(-50%, 8px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
 
 @media (max-width: 1180px) {
-  .body { grid-template-columns: 72px 1fr; }
+  .body { grid-template-columns: 72px minmax(0, 1fr); }
   .nav .gl, .nb, .nav kbd { display: none; }
   .nav button { font-size: 0; justify-content: center; padding: 14px 0; }
   .logo { font-size: 0; gap: 0; }
@@ -1613,6 +1577,7 @@ tr:last-child td { border-bottom: 0; }
 }
 .shake { animation: pin-shake 0.4s ease; }
 </style>
+<link rel="stylesheet" href="/design-system.css">
 </head>
 <body>
 <div class="app">
@@ -1620,21 +1585,6 @@ tr:last-child td { border-bottom: 0; }
   <div class="body">
     <nav class="nav" id="nav"></nav>
     <main id="main" style="min-height:0;display:flex;flex-direction:column"></main>
-  </div>
-
-  <div class="fk" aria-label="Function keys">
-    <button data-a="fk" data-k="F1"><kbd>F1</kbd>Help</button>
-    <button data-a="fk" data-k="F2"><kbd>F2</kbd>Search</button>
-    <button data-a="fk" data-k="F3"><kbd>F3</kbd>Sell / Orders</button>
-    <button data-a="fk" data-k="F4"><kbd>F4</kbd>Customer</button>
-    <button data-a="fk" data-k="F5" onclick="handleHoldRecallKey()"><kbd>F5</kbd>Hold / Recall</button>
-    <button data-a="fk" data-k="F6"><kbd>F6</kbd>Payment</button>
-    <button data-a="fk" data-k="F7" id="fk-f7"><kbd>F7</kbd>Local Prices</button>
-    <button data-a="fk" data-k="F8"><kbd>F8</kbd>Charge</button>
-    <button data-a="fk" data-k="F9"><kbd>F9</kbd>Sync</button>
-    <button data-a="fk" data-k="F10"><kbd>F10</kbd>Theme</button>
-    <button data-a="fk" data-k="F11" onclick="openCashDrawer()"><kbd>F11</kbd>Drawer</button>
-    <button data-a="fk" data-k="F12"><kbd>F12</kbd>Print</button>
   </div>
 
   <footer class="sb" id="sb"></footer>
@@ -1646,6 +1596,7 @@ tr:last-child td { border-bottom: 0; }
 <div id="ov"></div>
 <div id="lock-ov" style="display:none"></div>
 
+<script src="/local-units.js"></script>
 <script>
 const NGN = n => '₦' + Math.round(n).toLocaleString('en-NG');
 const T = t => new Date(t).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
@@ -1726,8 +1677,8 @@ let state = {
     vat: false,
     companyName: 'QUALITY SUPERSTORES',
     address: '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State',
-    phones: '0803 456 7890, 0812 345 6789',
-    branch: 'KETERE BRANCH',
+    phones: '',
+    branch: 'Ketere Branch',
     salesperson: ''
   }
 };
@@ -1743,9 +1694,11 @@ try {
       if (state.pp.destination === 'terminal' || state.pp.destination === 'server' || !state.pp.destination) {
         state.pp.destination = 'direct';
       }
-      if (state.pp.address === 'Ketere Market Road, Saki, Oyo State' || !state.pp.address) {
+      if (state.pp.address === 'Ketere Market Road, Saki, Oyo State') {
         state.pp.address = '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State';
       }
+      // Sample numbers from an early version, never the store's own
+      if (state.pp.phones === '0803 456 7890, 0812 345 6789') state.pp.phones = '';
       if (!state.pp.copies || state.pp.copies < 2) {
         state.pp.copies = 2;
       }
@@ -1871,21 +1824,27 @@ function calcTotals() {
   return { sub, n, disc, total };
 }
 
+// The store's own settings head every printout, including while the hub is offline.
+function applyStoreConfig(cfg) {
+  Object.assign(state.storeConfig, cfg);
+  if (cfg.store_name) state.pp.companyName = cfg.store_name;
+  state.pp.address = cfg.address || '';
+  state.pp.branch = cfg.branch_label || '';
+  if (cfg.phones) state.pp.phones = cfg.phones;
+}
+
 async function loadStoreConfig() {
   try {
     const cached = JSON.parse(localStorage.getItem('qs_store_config') || 'null');
-    if (cached && cached.receipt_prefix) Object.assign(state.storeConfig, cached);
+    if (cached && cached.receipt_prefix) applyStoreConfig(cached);
   } catch (e) {}
   try {
     const r = await fetch('/api/store-config', { cache: 'no-store' });
     if (r.ok) {
       const cfg = await r.json();
       if (cfg && cfg.receipt_prefix) {
-        Object.assign(state.storeConfig, cfg);
+        applyStoreConfig(cfg);
         localStorage.setItem('qs_store_config', JSON.stringify(cfg));
-        if (cfg.store_name) state.pp.companyName = cfg.store_name;
-        if (cfg.address) state.pp.address = cfg.address;
-        if (cfg.branch_label) state.pp.branch = cfg.branch_label.toUpperCase();
         if (state.isLocked) renderLockScreen();
       }
     }
@@ -1906,7 +1865,7 @@ async function loadCatalog() {
   try {
     const r = await fetch('/api/catalog', { cache: 'no-store' });
     if (r.ok) {
-      state.items = await r.json();
+      replaceItems(await r.json());
       try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(e) {}
       renderMain();
       return;
@@ -1978,7 +1937,7 @@ async function loadQueueStatus() {
       if (prevSyncTime && sRes.sync_info.last_sync_time && prevSyncTime !== sRes.sync_info.last_sync_time) {
         Promise.all([
           fetch('/api/catalog', { cache: 'no-store' }).then(r => r.json()).then(items => {
-            state.items = items;
+            replaceItems(items);
             try { localStorage.setItem('qs_cached_catalog', JSON.stringify(items)); } catch(e) {}
           }),
           fetch('/api/customers', { cache: 'no-store' }).then(r => r.json()).then(custs => { state.customers = custs; })
@@ -2246,6 +2205,7 @@ function lockRegister() {
   state.isLocked = true;
   state.pinInput = '';
   state.user = null;
+  clearDailySummary();
   state.priceDrafts = {};
   sessionStorage.removeItem('pos_user');
   renderLockScreen();
@@ -2281,9 +2241,6 @@ function persistSessionUser() {
 function renderNav() {
   const p = state.pendingCount;
   const isManagerOrFinance = state.user && (state.user.role === 'admin' || state.user.role === 'finance' || state.user.role === 'manager');
-  const f7Btn = $('#fk-f7');
-  if (f7Btn) f7Btn.style.display = (state.user && state.user.role === 'admin') ? '' : 'none';
-
   $('#nav').innerHTML = `
     <small class="gl">Workspace</small>
     <button class="${state.view==='sell'?'on':''}" onclick="goView('sell')" title="Retail POS Checkout Register (F2)">
@@ -2311,6 +2268,12 @@ function renderNav() {
       <span>Shift / Z-Report</span>
       <kbd>Ctrl+E</kbd>
     </button>
+    ${state.user && state.user.role === 'admin' ? `
+    <button class="${state.view==='summary'?'on':''}" onclick="goView('summary')" title="Total cash, transfer and unpaid sales for a day">
+      <i class="fa-solid fa-scale-balanced" style="font-size:13px;width:16px;text-align:center"></i>
+      <span>Daily Summary</span>
+    </button>
+    ` : ''}
     <button onclick="openCustomerModal()" title="Select customer ledger or check debtor balances (F4)">
       <i class="fa-solid fa-users" style="font-size:13px;width:16px;text-align:center;color:#0284c7"></i>
       <span>Customers</span>
@@ -2398,7 +2361,7 @@ function renderSb() {
       <span>Auto-Backup: <b>11:59 PM</b></span>
     </span>` : ''}
     <span style="cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:600;padding:2px 8px;border-radius:4px;background:var(--soft);color:var(--brand)" onclick="openCashDrawer()" title="Kick Cash Drawer (F11)">
-      <i class="fa-solid fa-vault"></i> Open Drawer (<kbd style="font-size:10px">F11</kbd>)
+      <i class="fa-solid fa-vault"></i> Open Drawer
     </span>
     <span>${p} offline receipt(s) waiting</span>
     <span class="sp"></span>
@@ -2647,17 +2610,22 @@ function goView(v) {
     toast('Only an admin can edit local prices.');
     return;
   }
+  if (v === 'summary' && !canSeeSummary()) {
+    toast('Only an admin can open the daily summary.');
+    return;
+  }
   state.view = v;
   renderNav();
   renderMain();
   if (v === 'prices') refreshCatalogForPrices();
+  if (v === 'summary') loadDailySummary({ check: true });
 }
 
 async function refreshCatalogForPrices() {
   try {
     const r = await fetch('/api/catalog', { cache: 'no-store' });
     if (!r.ok) return;
-    state.items = await r.json();
+    replaceItems(await r.json());
     try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(e) {}
     const active = document.activeElement;
     const typing = active && (active.id === 'price-q' || (active.classList && active.classList.contains('price-inp')));
@@ -2727,6 +2695,8 @@ function renderMain() {
       `;
     } else if (state.view === 'prices') {
       renderPriceEditorView();
+    } else if (state.view === 'summary') {
+      renderDailySummary();
     } else {
       renderOrdersView();
     }
@@ -2974,9 +2944,9 @@ function renderCatalogHTML() {
         <colgroup>
           <col style="width:auto">
           <col style="width:85px">
-          <col style="width:78px">
+          <col style="width:92px">
           <col style="width:88px">
-          <col style="width:90px">
+          <col style="width:112px">
           <col style="width:68px">
         </colgroup>
         <thead>
@@ -4037,6 +4007,7 @@ function setQuickTender(type, val) {
 function holdCurrentCart(silent = false) {
   if (!Object.keys(state.cart).length) return;
   const totals = calcTotals();
+  stampCartUnits();
   const held = {
     id: 'HOLD-' + Date.now().toString(36).toUpperCase(),
     time: new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' }),
@@ -4131,6 +4102,7 @@ function resumeHeldCart(idx) {
   }
 
   state.cart = JSON.parse(JSON.stringify(held.cart));
+  realignCartUnits();
   state.customer = { ...held.customer };
   state.disc = held.disc || 0;
   state.managerDiscountApproved = held.managerDiscountApproved || false;
@@ -5160,12 +5132,16 @@ async function triggerPullSync() {
 }
 
 // Thermal Receipt Modal & Printing
+function storeHeaderHTML(p) {
+  return `
+      <div class="rc-c rc-b" style="font-size:16px;letter-spacing:0.8px;margin-bottom:2px">${escapeHtml(p.companyName || 'QUALITY SUPERSTORES')}</div>
+      ${p.branch ? `<div class="rc-c rc-b" style="font-size:12.5px">${escapeHtml(p.branch.toUpperCase())}</div>` : ''}
+      ${p.address ? `<div class="rc-c" style="font-size:12px;line-height:1.25">${escapeHtml(p.address)}</div>` : ''}
+      ${p.phones ? `<div class="rc-c" style="font-size:12px">Tel: ${escapeHtml(p.phones)}</div>` : ''}`;
+}
+
 function tickHTML(s, p, copyLabel = '') {
   const dt = s.created_at ? new Date(s.created_at).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' }) : (s.date || '');
-  const comp = p.companyName || 'QUALITY SUPERSTORES';
-  const addr = p.address || '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State';
-  const phones = p.phones || '0803 456 7890, 0812 345 6789';
-  const branch = p.branch || 'KETERE BRANCH';
   const cashier = s.tilled_by || s.salesperson || (state.user ? state.user.name : '') || 'Staff';
   const cust = s.customer_name || 'Walk in';
 
@@ -5189,9 +5165,7 @@ function tickHTML(s, p, copyLabel = '') {
 
   return `
     <div class="rc w${p.paper}">
-      <div class="rc-c rc-b" style="font-size:16px;letter-spacing:0.8px;margin-bottom:2px">${comp}</div>
-      <div class="rc-c" style="font-size:12px;line-height:1.25">${addr}</div>
-      <div class="rc-c" style="font-size:12px">Tel: ${phones}</div>
+      ${storeHeaderHTML(p)}
       ${copyLabel ? `<div class="rc-c rc-b" style="font-size:12.5px;margin:3px 0;letter-spacing:1px">*** ${copyLabel} ***</div>` : ''}
       ${isNoPrice ? `<div class="rc-c rc-b" style="font-size:13px;margin:4px 0;letter-spacing:0.5px">*** DELIVERY NOTE / WAYBILL ***</div>` : ''}
       <hr class="rc-hr">
@@ -5203,22 +5177,22 @@ function tickHTML(s, p, copyLabel = '') {
       <table class="rc-tbl">
         <thead>
           <tr>
-            <th style="text-align:left;width:${isNoPrice ? '70%' : '44%'}">Item</th>
-            <th style="text-align:center;width:${isNoPrice ? '30%' : '14%'}">Qty</th>
+            <th class="nm">Item</th>
+            <th>Qty</th>
             ${isNoPrice ? '' : `
-              <th style="text-align:right;width:20%">Rate</th>
-              <th style="text-align:right;width:22%">Amount</th>
+              <th>Rate</th>
+              <th>Amount</th>
             `}
           </tr>
         </thead>
         <tbody>
           ${(s.line_items || []).map(l => `
             <tr>
-              <td style="text-align:left;word-break:break-word;font-weight:600">${l.name}${l.unit_display ? ` <span style="font-size:10.5px;font-weight:normal">(${l.unit_display})</span>` : ''}</td>
-              <td style="text-align:center;font-weight:700">${l.quantity}</td>
+              <td class="nm" style="font-weight:600">${l.name}${l.unit_display ? ` <span style="font-size:10.5px;font-weight:normal">(${l.unit_display})</span>` : ''}</td>
+              <td style="font-weight:700">${l.quantity}</td>
               ${isNoPrice ? '' : `
-                <td style="text-align:right">${Math.round(l.rate).toLocaleString()}</td>
-                <td style="text-align:right;font-weight:700">${Math.round(l.total).toLocaleString()}</td>
+                <td>${Math.round(l.rate).toLocaleString()}</td>
+                <td style="font-weight:700">${Math.round(l.total).toLocaleString()}</td>
               `}
             </tr>
           `).join('')}
@@ -5333,6 +5307,7 @@ async function doDirectPrint(sale) {
         printer_name: targetPrinter,
         paper: state.pp.paper || '80',
         copies: numCopies,
+        phones: state.pp.phones,
         open_drawer: false
       })
     });
@@ -5813,12 +5788,13 @@ function renderPriceEditorView() {
     `<th>Bulk Unit ${i + 1} (₦)<div style="font-weight:600;text-transform:none;letter-spacing:0">Local</div></th>`
   ).join('');
 
+  const scrollTop = $('#price-scroll')?.scrollTop || 0;
   $('#main').innerHTML = `
     <div class="page">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
         <div>
           <h1 style="margin:0 0 6px"><i class="fa-solid fa-tags" style="color:var(--warn)"></i> Local Prices</h1>
-          <small style="color:var(--mute);font-size:12px">Manage every till selling price here. A Zoho pull replaces the single-unit price. Carton, bag, and pack prices stay local.</small>
+          <small style="color:var(--mute);font-size:12px">Manage every till selling price here. A Zoho pull replaces the single-unit price. Carton, bag, and pack prices stay local. Use “Add unit” for a size Zoho does not have, such as a pack inside a carton.</small>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
           <button class="btn" id="price-discard-btn" onclick="discardPriceDrafts()" ${dirtyCount ? '' : 'disabled'}>Discard Changes</button>
@@ -5837,7 +5813,7 @@ function renderPriceEditorView() {
           <option value="GENERAL" ${cat==='GENERAL'?'selected':''}>General</option>
         </select>
       </div>
-      <div style="overflow:auto;max-height:calc(100vh - 240px)">
+      <div id="price-scroll" style="overflow:auto;max-height:calc(100vh - 240px)">
         <table class="price-table">
           <thead>
             <tr>
@@ -5870,13 +5846,14 @@ function renderPriceEditorView() {
                 let warn = '';
                 if (!price) warn = 'Price not set';
                 else if (single && ratio > 1 && price <= single) warn = `Not above single price. ${ratio} × ₦${single.toLocaleString()} = ₦${(single * ratio).toLocaleString()}`;
-                return `<td>${unitCell(k.toUpperCase(), `${ratio} × ${baseSym.toLowerCase()}`, 'Local', draft.units[k], `unit:${escapeHtml(k)}`, warn)}</td>`;
+                return `<td>${unitCell(k.toUpperCase(), `${ratio} × ${baseSym.toLowerCase()}`, 'Local', draft.units[k], `unit:${escapeHtml(k)}`, warn)}${u.is_local_unit ? `<button type="button" class="lu-link" onclick="openLocalUnit('${id}', '${escapeHtml(k)}')">Change or remove</button>` : ''}</td>`;
               }).join('');
               return `
                 <tr class="${isPriceRowDirty(it) ? 'dirty' : ''}" data-price-row="${id}">
                   <td>
                     <b>${escapeHtml(it.name)}</b>
                     ${it.upc ? `<div style="color:var(--mute);font-size:10px">${escapeHtml(it.upc)}</div>` : ''}
+                    <button type="button" class="lu-link" onclick="openLocalUnit('${id}')">Add unit</button>
                   </td>
                   ${baseTd}
                   ${bulkTds}
@@ -5888,6 +5865,7 @@ function renderPriceEditorView() {
       </div>
     </div>
   `;
+  $('#price-scroll').scrollTop = scrollTop;
 }
 
 function handlePriceSearch(val) {
@@ -5916,7 +5894,7 @@ function handlePriceDraft(id, field, value) {
     const key = field.slice(5);
     nextUnits[key] = value;
     const bulkUnits = getBulkUnits(it);
-    const topBulk = bulkUnits[bulkUnits.length - 1];
+    const topBulk = bulkUnits.reduce((a, b) => (!a || Number(b.conversion_ratio) > Number(a.conversion_ratio) ? b : a), null);
     if (topBulk && getUnitKey(topBulk) === key) nextCarton = value;
   } else if (field === 'carton') {
     nextCarton = value;
@@ -6577,7 +6555,8 @@ async function printShiftZReport() {
         body: JSON.stringify({
           report: report,
           printer_name: state.pp.printer === 'System default printer' ? '' : state.pp.printer,
-          paper: state.pp.paper || '80'
+          paper: state.pp.paper || '80',
+          phones: state.pp.phones
         })
       });
       const res = await r.json();
@@ -6704,8 +6683,7 @@ function tickZReportHTML(report, p) {
 
   return `
     <div class="rc ${paperClass}">
-      <div class="rc-c rc-b" style="font-size:13px;letter-spacing:0.5px">${escapeHtml(p.companyName || state.storeConfig?.store_name || 'QUALITY SUPERSTORES')}</div>
-      <div class="rc-c" style="font-size:9.5px;margin-top:1px">${escapeHtml(p.address || state.storeConfig?.address || '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State')}</div>
+      ${storeHeaderHTML(p)}
       <div class="rc-c rc-b" style="font-size:11px;margin:3px 0">*** SHIFT CLOSE / Z-REPORT ***</div>
       <hr class="rc-hr">
       <div class="rc-r" style="font-size:9.5px"><span>Report ID:</span><span>${report.report_id || 'N/A'}</span></div>
@@ -6801,6 +6779,9 @@ document.addEventListener('keydown', e => {
   } else if (k === 'F4') {
     e.preventDefault();
     openCustomerModal();
+  } else if (k === 'F5' && !e.ctrlKey) {
+    e.preventDefault(); // F5 would otherwise reload the page and lose the cart
+    handleHoldRecallKey();
   } else if (k === 'F6') {
     e.preventDefault();
     const modes = ['Cash', 'Moniepoint POS', 'First Bank Transfer', 'Split', 'Credit / On Account'];
@@ -6931,5 +6912,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   setInterval(loadQueueStatus, 15000);
 });
 </script>
+<script src="/daily-summary.js"></script>
 </body>
 </html>

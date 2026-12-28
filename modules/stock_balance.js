@@ -21,7 +21,8 @@ function parseZohoStock(z) {
 
 function getSellRatio(item, line) {
   if (!line || !line.unit) return 1;
-  const soldUnit = (item?.units || []).find(u => u.unit_symbol === line.unit || u.name === line.unit);
+  const soldUnit = [...(item?.units || []), ...(item?.retired_units || [])]
+    .find(u => u.unit_symbol === line.unit || u.name === line.unit);
   if (!soldUnit) return 1;
   if (soldUnit.is_base) return 1;
   if (soldUnit.is_sub_unit && soldUnit.conversion_ratio > 0 && soldUnit.conversion_ratio < 1) {
@@ -95,15 +96,19 @@ function mergePulledCatalog(liveCatalog, pulledCatalog) {
     }
     if (pulled.retail_price != null) live.retail_price = pulled.retail_price;
     if (Array.isArray(pulled.units) && pulled.units.length) {
-      const mergedUnits = pulled.units.map(u => ({ ...u }));
+      // Keep the till's order, because open carts refer to a unit by its position. Units added
+      // on the till are taken from the till, so one added or removed during the pull stays that way.
+      const keyOf = u => u.is_base ? 'base' : String(u.unit_symbol || u.name || '').toLowerCase();
+      const fromZoho = new Map(pulled.units.filter(u => u && !u.is_local_unit).map(u => [keyOf(u), u]));
+      const mergedUnits = [];
       for (const u of liveUnits) {
-        if (!u || u.is_base) continue;
-        const key = String(u.unit_symbol || u.name || '').toLowerCase();
-        const exists = mergedUnits.some(m => String(m.unit_symbol || m.name || '').toLowerCase() === key);
-        if (!exists && u.is_local_unit) {
-          mergedUnits.push({ ...u });
-        }
+        if (!u) continue;
+        const source = u.is_local_unit ? u : fromZoho.get(keyOf(u));
+        if (!source) continue;
+        mergedUnits.push({ ...source });
+        fromZoho.delete(keyOf(u));
       }
+      mergedUnits.push(...[...fromZoho.values()].map(u => ({ ...u })));
       live.units = mergedUnits;
     }
     const baseU = (live.units || []).find(u => u.is_base);

@@ -264,6 +264,74 @@ const tests = {
     assert.match(read('offline_sales_queue.json')[4].zoho_review, /entered by hand/);
   },
 
+  'the daily summary confirms DR only after Zoho is asked about every credit sale': async () => {
+    const { buildDailySummary } = require(path.join(TMP, 'modules', 'daily_summary.js'));
+    const synced = (n, x) => makeSale(n, { status: 'SYNCED', zoho_invoice_id: `inv${n}`, zoho_invoice_number: `INV-${n}`, ...x });
+    const sales = [
+      synced(1, { payments: [{ mode: 'Cash', amount: 500 }, { mode: 'Moniepoint POS', amount: 1500 }] }),
+      synced(2, credit()), synced(3, credit()), synced(4, credit()),
+      synced(5, { payments: [{ mode: 'Cash', amount: 2500 }], change: 500 }),
+      synced(6, { date: '2026-01-02' }), synced(7)
+    ];
+    const invoice = (n, balance, x) => ({ invoice_id: `inv${n}`, invoice_number: `INV-${n}`, reference_number: `QS-0000${n}`, date: '2026-01-01', status: 'sent', total: 2000, balance, ...x });
+    zoho.invoices = [invoice(1, 0), invoice(2, 2000), invoice(3, 0), invoice(4, 700), invoice(5, 0), invoice(7, 1500)];
+    write('offline_sales_queue.json', sales);
+
+    const before = buildDailySummary(sales, '2026-01-01');
+    assert.deepStrictEqual([before.dr_confirmed, before.unconfirmed_count, before.dr_owing], [false, 3, 6000]);
+
+    const check = await server.checkDailyDr('2026-01-01');
+    const s = buildDailySummary(sales, '2026-01-01', check);
+    assert.deepStrictEqual([s.sales_count, s.total_sales, s.cash, s.transfer], [6, 12000, 4500, 1500]);
+    assert.strictEqual(s.cash + s.transfer + s.dr_sold, s.total_sales);
+    assert.deepStrictEqual([s.dr_sold, s.dr_owing, s.dr_paid_since, s.dr_confirmed], [6000, 2700, 3300, true]);
+    assert.deepStrictEqual(s.dr.map(r => r.status), ['owing', 'paid', 'part_paid']);
+    assert.deepStrictEqual(s.paid_but_owing.map(r => r.receipt), ['QS-00007']);
+    assert.deepStrictEqual(read('offline_sales_queue.json'), sales);
+    assert.strictEqual(zoho.payments.length, 0);
+
+    zoho.invoices[1] = invoice(2, 1800, { total: 1800 });
+    const edited = buildDailySummary(sales, '2026-01-01', await server.checkDailyDr('2026-01-01'));
+    assert.deepStrictEqual([edited.dr_confirmed, edited.dr[0].status, edited.dr[0].owing], [true, 'owing', 1800]);
+    assert.match(edited.dr[0].note, /Changed in Zoho to ₦1,800/);
+
+    // A credit sale made after the check, or one Zoho could not answer for, is never called confirmed.
+    const later = buildDailySummary([...sales, makeSale(8, credit())], '2026-01-01', check);
+    assert.deepStrictEqual([later.dr_confirmed, later.dr[3].status], [false, 'not_in_zoho']);
+    zoho.fail = (m, r) => r === 'invoices/inv2' ? { code: 5, message: 'busy' } : null;
+    const partial = buildDailySummary(sales, '2026-01-01', await server.checkDailyDr('2026-01-01'));
+    assert.deepStrictEqual([partial.dr_confirmed, partial.dr[0].status, partial.dr[0].owing], [false, 'check', 2000]);
+  },
+
+  'only an admin with the right PIN can read the daily summary': async () => {
+    write('offline_sales_queue.json', [makeSale(1)]);
+    write('pos_users.json', [{ id: 'a', pin: '1234', role: 'admin' }, { id: 'f', pin: '2345', role: 'finance' }, { id: 'c', pin: '3456', role: 'cashier' }]);
+    await new Promise(done => server.server.listen(0, '127.0.0.1', done));
+    const ask = (method, route, body) => new Promise((resolve, reject) => {
+      const req = require('http').request({ host: '127.0.0.1', port: server.server.address().port, path: route, method }, res => {
+        let text = '';
+        res.on('data', d => text += d).on('end', () => resolve([res.statusCode, text]));
+      });
+      req.on('error', reject);
+      req.end(body ? JSON.stringify({ date: '2026-01-01', ...body }) : undefined);
+    });
+    try {
+      for (const route of ['/api/daily-summary', '/api/daily-summary/check']) {
+        for (const who of [{}, { user_id: 'f', pin: '2345' }, { user_id: 'c', pin: '3456' }, { user_id: 'a', pin: '3456' }, { user_id: 'a' }]) {
+          const [status, text] = await ask('POST', route, who);
+          assert.strictEqual(status, 403);
+          assert(!text.includes('total'));
+        }
+      }
+      assert.strictEqual((await ask('GET', '/api/daily-summary?date=2026-01-01'))[0], 405);
+      const [status, text] = await ask('POST', '/api/daily-summary', { user_id: 'a', pin: '1234' });
+      assert.deepStrictEqual([status, JSON.parse(text).summary.sales_count], [200, 1]);
+    } finally {
+      server.server.closeAllConnections();
+      await new Promise(done => server.server.close(done));
+    }
+  },
+
   'an already synced sale is not pushed again': async () => {
     write('offline_sales_queue.json', [makeSale(1, { status: 'SYNCED' })]);
     assert.strictEqual((await push('sale_1')).count, 0);

@@ -24,7 +24,7 @@ const swPath = path.join(__dirname, '..', 'public', 'sw.js');
 const swJs = fs.readFileSync(swPath, 'utf8');
 
 // Test 1: Service Worker uses Network-First for navigation and has bumped cache version
-assert(swJs.includes("qs-pos-v4.8"), "Service Worker must have updated cache version qs-pos-v4.8");
+assert(swJs.includes("qs-pos-v5.2"), "Service Worker must have updated cache version qs-pos-v5.2");
 assert(swJs.includes("event.request.mode === 'navigate'"), "Service Worker must have Network-First navigation rule");
 console.log('✅ PASS: Service Worker v4.4 with Network-First navigation verified');
 

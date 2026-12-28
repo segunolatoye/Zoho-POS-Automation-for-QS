@@ -89,4 +89,4 @@ async function repairSyncedSales(sales, ctx, { dryRun = false, since = '' } = {}
   return result;
 }
 
-module.exports = { repairSyncedSales };
+module.exports = { repairSyncedSales, listOpenInvoices };

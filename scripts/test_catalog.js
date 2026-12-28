@@ -155,6 +155,31 @@ try {
   assert(false, `Z-Report validation failed: ${e.message}`);
 }
 
+// 6b. Receipt columns: nothing runs past the paper, names wrap between words, amounts are never cut
+try {
+  const { formatEscPosReceipt } = require('../modules/hardware_printer');
+  const sale = {
+    receipt_number: 'QS-EMG-TERM01-BR83-001', customer_name: 'A VERY LONG CUSTOMER NAME AND SONS TRADING STORES',
+    payment_mode: 'Cash + Moniepoint POS + First Bank Transfer', total: 12310275, amount_paid: 12310275,
+    line_items: [
+      { name: 'CHECKERS CUSTARD VANILLA REFILL 1KG', unit: 'CTN', quantity: 120, rate: 102500, total: 12300000 },
+      { name: 'SWISS AIR FRESHNER 250ML', unit: 'PCS', quantity: 1.5, rate: 6850, total: 10275 }
+    ]
+  };
+  for (const [paper, width] of [['80', 42], ['58', 32]]) {
+    for (const without_price of [false, true]) {
+      const lines = formatEscPosReceipt({ ...sale, without_price }, { paper, copies: 1 }).toString('binary')
+        .replace(/\x1B@|\x1B[aE!][\s\S]|\x1DV[\s\S]{2}/g, '').split('\n');
+      const long = lines.filter(l => l.length > width);
+      assert(!long.length, `Receipt fits ${paper}mm paper${without_price ? ' (delivery note)' : ''} ${long.join(' | ')}`);
+      assert(/\bVANILLA\b/.test(lines.join('\n')) && /\bREFILL\b/.test(lines.join('\n')), `Item names wrap between words on ${paper}mm`);
+      if (!without_price) assert(lines.join('\n').includes('NGN 12,310,275.00') && lines.join('\n').includes('12,300,000'), `Large amounts print in full on ${paper}mm`);
+    }
+  }
+} catch (e) {
+  assert(false, `Receipt layout validation failed: ${e.message}`);
+}
+
 // 7. Verify RBAC Security: Cashier Discount Gate & Price Modification Lockdown
 try {
   const usersPath = path.join(__dirname, '..', 'data', 'pos_users.json');
@@ -388,6 +413,55 @@ try {
   assert(false, `Wrong-ratio conversion test failed: ${e.message}`);
 }
 
+// 12b. Units added on the till (a pack between the piece and the carton)
+try {
+  const { saveLocalUnit, removeLocalUnit } = require('../modules/local_units');
+  const { soldBaseQuantity, mergePulledCatalog } = require('../modules/stock_balance');
+  const { resolveZohoInvoiceLine } = require('../modules/zoho_invoice_units');
+  const make = () => ({
+    id: '1', name: 'Tea', retail_price: 100, carton_price: 7000, cost_price: 80, zoho_unit: 'pcs', unit_group: 'Pieces (80) - Carton', stock: 500,
+    units: [
+      { name: 'pieces', unit_symbol: 'pcs', price: 100, is_base: true, conversion_ratio: 1 },
+      { name: 'carton', unit_symbol: 'ctn', price: 7000, is_base: false, conversion_ratio: 80, unit_conversion_id: 'c1' }
+    ]
+  });
+  const refused = (fn, pattern) => { try { fn(); return false; } catch (e) { return pattern.test(e.message); } };
+  const conv = [{ unit_conversion_id: 'c1', target_unit: 'ctn', conversion_rate: 80 }];
+  const pending = [{ status: 'PENDING_SYNC', line_items: [{ item_id: '1', unit: 'pack', quantity: 1 }] }];
+
+  const tea = saveLocalUnit(make(), { unit: 'pack', ratio: 20, price: 1900 }, []);
+  assert(tea.units.map(u => u.unit_symbol).join() === 'pcs,ctn,pack' && tea.carton_price === 7000, 'Added pack goes last and the carton stays the bulk price');
+  assert(soldBaseQuantity(tea, { unit: 'pack', quantity: 2 }) === 40, 'Selling 2 added packs takes 40 pieces from stock');
+  const line = resolveZohoInvoiceLine(tea, { item_id: '1', unit: 'pack', quantity: 2, rate: 1900 }, conv);
+  assert(line.quantity === 40 && line.rate === 95 && !line.unit_conversion_id, 'Added pack posts to Zoho as pieces for the same money');
+
+  assert(refused(() => saveLocalUnit(make(), { unit: 'ctn', ratio: 20, price: 1 }, []), /from Zoho/), 'A Zoho unit cannot be overwritten');
+  assert([1, 0, -5, 2.5, 'x', ''].every(ratio => refused(() => saveLocalUnit(make(), { unit: 'pack', ratio, price: 1900 }, []), /whole number/)), 'Impossible unit sizes are refused');
+  assert(refused(() => saveLocalUnit(make(), { unit: 'pack', ratio: 20, price: 0 }, []), /price/), 'A unit without a price is refused');
+  assert(refused(() => saveLocalUnit(make(), { unit: 'crate', ratio: 20, price: 5 }, []), /list/), 'An unknown unit name is refused');
+  assert(refused(() => saveLocalUnit(tea, { unit: 'pack', ratio: 24, price: 1900 }, pending), /not reached Zoho/), 'Size cannot change while a sale in that unit is unsynced');
+  assert(saveLocalUnit(tea, { unit: 'pack', ratio: 20, price: 1850 }, pending).units[2].price === 1850, 'Price can still change while a sale is unsynced');
+
+  const plain = () => ({ ...make(), retail_price: 110 });
+  const pulled = mergePulledCatalog([JSON.parse(JSON.stringify(tea))], [plain()])[0];
+  assert(pulled.units.map(u => `${u.unit_symbol}:${u.price}`).join() === 'pcs:110,ctn:7000,pack:1850', 'A Zoho pull keeps the added pack, its price and its position');
+
+  const before = JSON.parse(JSON.stringify(tea));
+  removeLocalUnit(tea, 'pack');
+  assert(tea.units.length === 2 && soldBaseQuantity(tea, { unit: 'pack', quantity: 1 }) === 20, 'After removal, an earlier pack sale still counts as 20 pieces');
+  assert(resolveZohoInvoiceLine(tea, { item_id: '1', unit: 'pack', quantity: 1, rate: 1900 }, conv).quantity === 20, 'After removal, an unsynced pack sale still posts as 20 pieces');
+  assert(mergePulledCatalog([JSON.parse(JSON.stringify(tea))], [before])[0].units.length === 2, 'A pull that was already running does not bring a removed unit back');
+  assert(refused(() => saveLocalUnit(tea, { unit: 'pack', ratio: 24, price: 1900 }, pending), /not reached Zoho/), 'Adding it back at another size also waits for unsynced sales');
+  assert(refused(() => removeLocalUnit(make(), 'ctn'), /from Zoho/), 'A Zoho unit cannot be removed');
+
+  const single = { id: '2', name: 'Soap', retail_price: 50, carton_price: 50, units: [{ name: 'pcs', unit_symbol: 'pcs', price: 50, is_base: true, conversion_ratio: 1 }] };
+  saveLocalUnit(single, { unit: 'pack', ratio: 6, price: 280 }, []);
+  const singlePulled = mergePulledCatalog([single], [{ ...single, units: [single.units[0]] }])[0];
+  assert(singlePulled.units[1].price === 280, 'A pack added to a one-unit item keeps its price after a pull');
+} catch (e) {
+  assert(false, `Local unit test failed: ${e.message}`);
+}
+
 // 13. Multi-store isolation (KETERE vs FADINA HQ)
 try {
   const {
@@ -419,6 +493,21 @@ try {
   assert(formatOrderNumber(fadina.receipt_prefix, 1) === 'FAD-00001', 'Fadina HQ formats receipt numbers as FAD-00001');
   assert(parseOrderNumber(fadina.receipt_prefix, 'FAD-00042') === 42, 'Fadina sequence parser reads FAD- numbers');
   assert(parseOrderNumber(fadina.receipt_prefix, 'QS-00999') === null, 'Fadina sequence parser ignores Ketere QS- numbers');
+
+  // Every printout carries this store's own branch, address and phone, on both paper sizes
+  const { formatEscPosReceipt, formatEscPosZReport } = require('../modules/hardware_printer');
+  const bare = normalizeStoreConfig({ store_code: 'FADINA', zoho_location_id: '1560234000000095444', zoho_location_name: 'FADINA HQ' });
+  const print = (cfg, paper) => {
+    const opts = { paper, copies: 1, storeName: cfg.store_name, storeBranch: cfg.branch_label, storeAddress: cfg.address, storePhones: cfg.phones };
+    return [formatEscPosReceipt({ receipt_number: 'X-1', total: 0, line_items: [] }, opts), formatEscPosZReport({}, opts)]
+      .map(b => b.toString('binary').replace(/\x1B@|\x1B[aE!][\s\S]|\x1DV[\s\S]{2}/g, ''));
+  };
+  for (const [paper, width] of [['80', 42], ['58', 32]]) {
+    const head = text => text.split('\n').slice(0, 7);
+    assert(print(ketere, paper).every(t => t.includes('KETERE BRANCH') && t.includes('Sango') && head(t).every(l => l.length <= width)), `Ketere branch and address fit ${paper}mm printouts`);
+    assert(print({ ...fadina, phones: '0800 000 0000' }, paper).every(t => t.includes('FADINA HQ BRANCH') && t.includes('Tel: 0800 000 0000') && !/ketere/i.test(t)), `Fadina printouts on ${paper}mm carry Fadina details only`);
+    assert(print(bare, paper).every(t => t.includes('FADINA HQ') && !/ketere|Tel:/i.test(t)), `A branch with no address set never prints Ketere's (${paper}mm)`);
+  }
 
   const fadPay = buildPaymentModeMap(fadina);
   assert(fadPay['Cash'].accountId === 'fadina-cash-acct', 'Fadina Cash routes to Fadina cash account');

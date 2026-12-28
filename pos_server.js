@@ -5,6 +5,7 @@ const os = require('os');
 const dns = require('dns');
 const { chromium } = require('playwright-core');
 const { spawn, execFileSync } = require('child_process');
+const { saveLocalUnit, removeLocalUnit, refreshBulkPrice } = require('./modules/local_units');
 const hardwarePrinter = require('./modules/hardware_printer');
 const backupManager = require('./modules/backup_manager');
 const updateEngine = require('./scripts/update_pos');
@@ -22,6 +23,7 @@ const {
 } = require('./modules/zoho_invoice_units');
 const { pushSaleToZoho } = require('./modules/zoho_sale_push');
 const { repairSyncedSales } = require('./modules/zoho_sale_repair');
+const { buildDailySummary, checkDayInZoho } = require('./modules/daily_summary');
 const {
   loadStoreConfig,
   formatOrderNumber,
@@ -74,6 +76,7 @@ const LOGS_DIR = path.join(__dirname, 'logs');
 const SYNC_LOG_PATH = path.join(LOGS_DIR, 'zoho_sync.log');
 const UNIT_GROUPS_PATH = path.join(DATA_DIR, 'unit_groups_cache.json');
 const SHIFTS_PATH = path.join(DATA_DIR, 'shift_reports.json');
+const DR_CHECKS_PATH = path.join(DATA_DIR, 'dr_checks.json');
 const ACTIVE_SHIFTS_PATH = path.join(DATA_DIR, 'active_shifts.json');
 const ORDER_SEQUENCE_PATH = path.join(DATA_DIR, 'order_sequence.json');
 const STORE_CONFIG = loadStoreConfig(DATA_DIR);
@@ -99,10 +102,24 @@ function safeReadJson(filePath, fallback = null) {
   }
 }
 
+// The admin whose ID and PIN came with a request, or undefined.
+function findAdmin(body) {
+  return safeReadJson(path.join(DATA_DIR, 'pos_users.json'), []).find(u =>
+    u.role === 'admin' && u.pin && String(u.id) === String(body?.user_id || '') && String(u.pin).trim() === String(body?.pin || '').trim());
+}
+
 function writeJsonAtomic(filePath, data) {
   const tmp = `${filePath}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+  // Windows refuses the rename for a moment while antivirus or backup software has the file open.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return fs.renameSync(tmp, filePath);
+    } catch (e) {
+      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * attempt);
+    }
+  }
 }
 
 // Patch one queued sale on a fresh copy of the queue. A sync runs for many seconds while tills keep
@@ -953,6 +970,21 @@ async function repairSalesInZoho({ dryRun = false, since = '', sales = null } = 
   }
 }
 
+// Ask Zoho what each of the day's credit sales still owes, and remember the answer.
+async function checkDailyDr(date) {
+  const session = await createZohoSession();
+  try {
+    const check = await checkDayInZoho(safeReadJson(QUEUE_PATH, []), date, { api: zohoApi(session) });
+    const checks = safeReadJson(DR_CHECKS_PATH, {}) || {};
+    checks[date] = check;
+    const keep = Object.keys(checks).sort().slice(-90);
+    writeJsonAtomic(DR_CHECKS_PATH, Object.fromEntries(keep.map(d => [d, checks[d]])));
+    return check;
+  } finally {
+    await closeZohoSession(session);
+  }
+}
+
 // Hourly, and only for the last 7 days. Older sales are repaired with scripts/repair_synced_sales.js after a preview.
 const REPAIR_EVERY_MS = 60 * 60 * 1000;
 const REPAIR_DAYS = 7;
@@ -1763,6 +1795,38 @@ const server = http.createServer(async (req, res) => {
     }));
   }
 
+  // 4b. Daily summary. GET reads the last Zoho check, POST /check asks Zoho again (read only).
+  if (pathname === '/api/daily-summary' || pathname === '/api/daily-summary/check') {
+    try {
+      const isCheck = pathname.endsWith('/check');
+      // POST only, so the PIN never appears in an address or a log.
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        return res.end(JSON.stringify({ success: false, message: 'Method not allowed' }));
+      }
+      const body = await parseJsonBody(req);
+      if (!findAdmin(body)) {
+        res.writeHead(403);
+        return res.end(JSON.stringify({ success: false, message: 'Only an admin can open the daily summary.' }));
+      }
+      const date = body.date;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ success: false, message: 'Choose a valid date.' }));
+      }
+      if (isCheck && isZohoSessionBusy) {
+        res.writeHead(409);
+        return res.end(JSON.stringify({ success: false, busy: true, message: 'The till is syncing with Zoho.' }));
+      }
+      const check = isCheck ? await checkDailyDr(date) : (safeReadJson(DR_CHECKS_PATH, {}) || {})[date];
+      res.writeHead(200);
+      return res.end(JSON.stringify({ success: true, summary: buildDailySummary(safeReadJson(QUEUE_PATH, []), date, check) }));
+    } catch (err) {
+      res.writeHead(500);
+      return res.end(JSON.stringify({ success: false, message: err.message }));
+    }
+  }
+
   // 5. POST /api/sync (Push Offline Sales to Zoho)
   if (req.method === 'POST' && pathname === '/api/sync') {
     try {
@@ -1819,6 +1883,33 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       res.writeHead(500);
       return res.end(JSON.stringify({ success: false, message: err.message }));
+    }
+  }
+
+  // 6c. POST /api/catalog/unit (Admin adds, changes or removes a unit Zoho does not have)
+  if (req.method === 'POST' && pathname === '/api/catalog/unit') {
+    const reply = (code, body) => { res.writeHead(code); return res.end(JSON.stringify(body)); };
+    try {
+      const body = await parseJsonBody(req);
+      const admin = findAdmin(body);
+      if (!admin) return reply(403, { success: false, message: 'Only an admin can change units.' });
+
+      const catalog = safeReadJson(CATALOG_PATH, []);
+      const item = catalog.find(it => String(it.id) === String(body.item_id));
+      if (!item) return reply(404, { success: false, message: 'This item is not in the catalog.' });
+      const unitName = String(body.unit || '').toUpperCase();
+      try {
+        if (body.action === 'remove') removeLocalUnit(item, body.unit);
+        else saveLocalUnit(item, body, safeReadJson(QUEUE_PATH, []));
+      } catch (e) {
+        return reply(400, { success: false, message: e.message });
+      }
+      item.local_price_updated_at = new Date().toISOString();
+      item.local_price_updated_by = admin.name;
+      writeJsonAtomic(CATALOG_PATH, catalog);
+      return reply(200, { success: true, message: `${unitName} ${body.action === 'remove' ? 'removed from' : 'saved for'} ${item.name}`, item });
+    } catch (err) {
+      return reply(500, { success: false, message: err.message });
     }
   }
 
@@ -1879,8 +1970,7 @@ const server = http.createServer(async (req, res) => {
             }
             bulkUnit.price = p;
           }
-          const topBulk = bulkUnits[bulkUnits.length - 1];
-          if (topBulk && topBulk.price != null) item.carton_price = topBulk.price;
+          if (bulkUnits.length) refreshBulkPrice(item);
         } else if (row.carton_price !== undefined) {
           const carton = Math.round(parseFloat(row.carton_price));
           if (!Number.isFinite(carton) || carton < 0) {
@@ -1976,7 +2066,9 @@ const server = http.createServer(async (req, res) => {
         copies: parseInt(body.copies, 10) || 2,
         kickDrawer: kickDrawer,
         storeName: STORE_CONFIG.store_name,
-        storeAddress: STORE_CONFIG.address
+        storeBranch: STORE_CONFIG.branch_label,
+        storeAddress: STORE_CONFIG.address,
+        storePhones: STORE_CONFIG.phones || String(body.phones || '').trim()
       });
 
       const result = await hardwarePrinter.printDirect(printerName, buffer);
@@ -2220,7 +2312,9 @@ const server = http.createServer(async (req, res) => {
         paper: body.paper || '80',
         copies: parseInt(body.copies, 10) || 2,
         storeName: STORE_CONFIG.store_name,
-        storeAddress: STORE_CONFIG.address
+        storeBranch: STORE_CONFIG.branch_label,
+        storeAddress: STORE_CONFIG.address,
+        storePhones: STORE_CONFIG.phones || String(body.phones || '').trim()
       });
       const result = await hardwarePrinter.printDirect(printerName, buffer);
       res.writeHead(result.success ? 200 : 500);
@@ -2267,5 +2361,5 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { startServer, server, syncOfflineSalesToZoho, repairSalesInZoho, pullCloudDataFromZoho, createZohoSession, closeZohoSession };
+module.exports = { startServer, server, writeJsonAtomic, syncOfflineSalesToZoho, repairSalesInZoho, checkDailyDr, pullCloudDataFromZoho, createZohoSession, closeZohoSession };
 

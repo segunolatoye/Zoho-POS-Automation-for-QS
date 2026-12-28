@@ -6,6 +6,7 @@ const DEFAULT_STORE_CONFIG = {
   store_name: 'QUALITY SUPERSTORES',
   branch_label: 'Ketere Branch',
   address: '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State',
+  phones: '',
   receipt_prefix: 'QS',
   zoho_org_id: '943392252',
   zoho_location_id: '1560234000000095116',
@@ -31,11 +32,18 @@ function normalizeStoreConfig(raw) {
     'First Bank Transfer': String(accSrc['First Bank Transfer'] || accSrc.transfer || accSrc.bank_transfer || DEFAULT_STORE_CONFIG.payment_accounts['First Bank Transfer']).trim()
   };
 
+  // Another branch with a detail missing prints nothing for it, never Ketere's address.
+  const isOtherBranch = ['store_code', 'zoho_location_id'].some(k =>
+    src[k] && String(src[k]).trim().toUpperCase() !== DEFAULT_STORE_CONFIG[k]);
+  const branchFallback = isOtherBranch ? String(src.zoho_location_name || src.store_code || '') : DEFAULT_STORE_CONFIG.branch_label;
+  const addressFallback = isOtherBranch ? '' : DEFAULT_STORE_CONFIG.address;
+
   return {
     store_code: String(src.store_code || DEFAULT_STORE_CONFIG.store_code).trim().toUpperCase(),
     store_name: String(src.store_name || DEFAULT_STORE_CONFIG.store_name).trim(),
-    branch_label: String(src.branch_label || DEFAULT_STORE_CONFIG.branch_label).trim(),
-    address: String(src.address || DEFAULT_STORE_CONFIG.address).trim(),
+    branch_label: String(src.branch_label || branchFallback).trim(),
+    address: String(src.address || addressFallback).trim(),
+    phones: String(src.phones || '').trim(),
     receipt_prefix: normalizePrefix(src.receipt_prefix || DEFAULT_STORE_CONFIG.receipt_prefix),
     zoho_org_id: String(src.zoho_org_id || DEFAULT_STORE_CONFIG.zoho_org_id).trim(),
     zoho_location_id: String(src.zoho_location_id || DEFAULT_STORE_CONFIG.zoho_location_id).trim(),
@@ -95,6 +103,7 @@ function publicStoreConfig(config) {
     store_name: cfg.store_name,
     branch_label: cfg.branch_label,
     address: cfg.address,
+    phones: cfg.phones,
     receipt_prefix: cfg.receipt_prefix,
     zoho_location_id: cfg.zoho_location_id,
     zoho_location_name: cfg.zoho_location_name

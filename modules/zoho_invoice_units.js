@@ -114,7 +114,7 @@ function getUnitRatio(unit) {
 }
 
 function findSoldUnit(item, soldUnitName) {
-  const units = item?.units || [];
+  const units = [...(item?.units || []), ...(item?.retired_units || [])];
   const sold = String(soldUnitName || '').toLowerCase();
   return units.find(u =>
     String(u.unit_symbol || '').toLowerCase() === sold ||

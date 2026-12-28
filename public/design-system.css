@@ -1,0 +1,187 @@
+/*
+ * Quality Superstores design system
+ *
+ * Indigo comes from adire, the resist-dyed cloth of Ogun State. It marks the frame and the main action.
+ * Colour carries meaning everywhere else:
+ *   --ok    money received, in stock, confirmed
+ *   --warn  waiting, or needs a look
+ *   --bad   debt, out of stock, error
+ * Loaded after the page styles, so removing the <link> restores the old look.
+ */
+:root {
+  --bg: #EDF0F7;
+  --panel: #FFFFFF;
+  --panel-alt: #F6F7FC;
+  --card: #FFFFFF;
+  --ink: #171C3A;
+  --mute: #5B6385;
+  --line: #D5DAEA;
+  --line-light: #EDF0F7;
+  --brand: #2B3A94;
+  --brand-hover: #212E7A;
+  --brand-glow: rgba(43, 58, 148, 0.2);
+  --on: #FFFFFF;
+  --soft: #E6E9F8;
+  --ok: #16724A;
+  --okbg: #DDF1E7;
+  --warn: #9A5B00;
+  --warnbg: #FCEBCB;
+  --bad: #B3301C;
+  --badbg: #FBE3DE;
+  --frame: #212C72;
+  --frame-dot: rgba(255, 255, 255, 0.07);
+  --slab: #171C3A;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --shadow-sm: none;
+  --shadow-card: none;
+  --shadow-md: 0 3px 10px rgba(23, 28, 58, 0.12);
+  --shadow-lg: 0 14px 40px rgba(23, 28, 58, 0.24);
+  --font: 'Barlow', 'Segoe UI', system-ui, sans-serif;
+}
+:root[data-theme="dark"] {
+  --bg: #12162B;
+  --panel: #1B2140;
+  --panel-alt: #20274A;
+  --card: #1B2140;
+  --ink: #EEF0FB;
+  --mute: #A3ABCF;
+  --line: #323B66;
+  --line-light: #262E54;
+  --brand: #98A6F5;
+  --brand-hover: #B3BEFA;
+  --brand-glow: rgba(152, 166, 245, 0.25);
+  --on: #12162B;
+  --soft: #2A3361;
+  --ok: #6FD3A2;
+  --okbg: #1D4038;
+  --warn: #F2B75C;
+  --warnbg: #453620;
+  --bad: #FF9A87;
+  --badbg: #4A2730;
+  --frame: #171D3D;
+  --slab: #0C0F20;
+  --shadow-sm: none;
+  --shadow-card: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12162B; --panel: #1B2140; --panel-alt: #20274A; --card: #1B2140;
+    --ink: #EEF0FB; --mute: #A3ABCF; --line: #323B66; --line-light: #262E54;
+    --brand: #98A6F5; --brand-hover: #B3BEFA; --brand-glow: rgba(152, 166, 245, 0.25);
+    --on: #12162B; --soft: #2A3361;
+    --ok: #6FD3A2; --okbg: #1D4038; --warn: #F2B75C; --warnbg: #453620; --bad: #FF9A87; --badbg: #4A2730;
+    --frame: #171D3D; --slab: #0C0F20; --shadow-sm: none; --shadow-card: none;
+  }
+}
+
+/* Type */
+body, .nav kbd, .sb kbd, .search-kbd kbd { font-family: var(--font); }
+body { font-size: 14px; }
+h1, h2, h3, h4 { letter-spacing: -0.01em; }
+th, .pt th, .price-table th, .cart-col-hdr, .nav .gl, .split-hdr { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 12.5px; }
+
+/* Frame: the adire panel */
+.nav {
+  --ink: #FFFFFF; --mute: #C3CAEE; --brand: #FFFFFF; --bg: rgba(255, 255, 255, 0.1); --line: rgba(255, 255, 255, 0.18);
+  background-color: var(--frame);
+  background-image: radial-gradient(var(--frame-dot) 1.6px, transparent 1.8px), radial-gradient(var(--frame-dot) 1.6px, transparent 1.8px);
+  background-size: 18px 18px;
+  background-position: 0 0, 9px 9px;
+  border-right: 0;
+}
+.nav button { font-size: 13.5px; font-weight: 500; border-radius: var(--radius-md); color: var(--mute); }
+.nav button i { color: inherit !important; }
+.nav button:hover { color: #FFFFFF; }
+.nav button.on { background: #FFFFFF; color: #212C72; border-color: transparent; font-weight: 600; }
+.nav button.on kbd { color: #5B6385; border-color: #D5DAEA; background: #EDF0F7; }
+.nav button:focus-visible { outline-color: #FFFFFF; }
+.nav .nb { background: rgba(0, 0, 0, 0.18); border-color: transparent; }
+.nav #update-badge, .nav .badge { background: #F2B75C !important; color: #171C3A !important; }
+
+.top { box-shadow: none; }
+.mark, .pin-logo { background: var(--frame); color: #FFFFFF; border-radius: var(--radius-md); box-shadow: none; }
+
+/* Actions */
+.btn, .rs, .reg-sel, .user-chip { border-radius: var(--radius-md); box-shadow: none; }
+.btn { font-size: 13.5px; }
+.btn:hover, .qt-btn:hover, .tile:hover { transform: none; }
+.btn.p { background: var(--brand); color: var(--on); box-shadow: none; }
+.btn.p:hover { background: var(--brand-hover); filter: none; box-shadow: none; }
+.charge { background: var(--ok); color: var(--panel); border-radius: var(--radius-md); box-shadow: none; font-size: 18px; font-weight: 700; }
+.charge:hover { transform: none; box-shadow: none; filter: brightness(1.08); }
+
+/* State */
+.pill, .st.ok, .stock-pill.in, .split-status.ok { background: var(--okbg); color: var(--ok); border-color: transparent; }
+.pill.off { background: var(--badbg); color: var(--bad); }
+.pill i { box-shadow: none; }
+.badge { color: var(--panel); }
+.debt-alert { background: var(--badbg); color: var(--bad); border-color: transparent; }
+.stock-pill, .st, .pill, .split-status { border-radius: var(--radius-sm); font-weight: 600; }
+
+/* Working surfaces */
+.search, .cat-select, .seg, .cust-bar, .split-box, .pay button { border-radius: var(--radius-md); }
+.search, .cat-select { border-width: 1px; font-size: 14px; }
+.tile { border-width: 1px; border-radius: var(--radius-lg); box-shadow: none; }
+.tile:hover { box-shadow: none; }
+.pt, .tw, .stat, .price-table { border-radius: var(--radius-lg); box-shadow: none; }
+.cart { box-shadow: none; }
+.modal { border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); }
+
+/* The amount to collect is the one thing the cashier and the customer both look for */
+.sum .row.t {
+  background: var(--slab);
+  color: #FFFFFF;
+  border: 0;
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  font-size: 30px;
+  font-weight: 700;
+}
+.sum .row.t * { color: #FFFFFF; }
+
+/* Daily summary */
+.ds { width: 100%; }
+.ds-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 18px; }
+.ds-head h1 { margin: 0 auto 0 0; font-size: 26px; font-weight: 700; }
+.ds-head input { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: var(--radius-md); padding: 6px 10px; height: 34px; }
+.ds-sum { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 20px 22px; margin-bottom: 16px; }
+.ds-sum > p { margin: 0 0 14px; font-size: 16px; color: var(--mute); }
+.ds-sum > p b { color: var(--ink); font-size: 20px; }
+.ds-bar { display: flex; gap: 3px; height: 14px; margin-bottom: 18px; }
+.ds-bar span { min-width: 3px; border-radius: 2px; }
+.ds-cash { --c: var(--ok); } .ds-tran { --c: var(--brand); } .ds-dr { --c: var(--bad); }
+.ds-bar span { background: var(--c); }
+.ds-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
+.ds-figs h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--c); }
+.ds-figs strong { display: block; font-size: 32px; line-height: 1.15; font-weight: 700; margin: 2px 0 4px; overflow-wrap: anywhere; }
+.ds-figs small { display: block; font-size: 13px; color: var(--mute); line-height: 1.45; }
+.ds-note { display: flex; align-items: center; gap: 10px; border-radius: var(--radius-md); padding: 10px 14px; margin-bottom: 16px; font-size: 14px; background: var(--warnbg); color: var(--warn); }
+.ds-note.ok { background: var(--okbg); color: var(--ok); }
+.ds h2.ds-t { font-size: 17px; margin: 22px 0 8px; }
+.ds .num { text-align: right; }
+.ds td, .ds th { padding: 9px 14px; }
+.ds .st.bad { background: var(--badbg); color: var(--bad); }
+.ds-empty { padding: 18px 14px; color: var(--mute); }
+@media (max-width: 900px) { .ds-figs { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+/* Smaller tills: give the product names the room, not the cart */
+@media (max-width: 1400px) {
+  .sell { grid-template-columns: minmax(0, 1fr) 400px; }
+  .pt th, .pt td { padding-left: 6px; padding-right: 6px; }
+}
+
+/* Local Prices: units added by the store */
+.lu { max-width: 420px; display: grid; gap: 12px; }
+.lu h3, .lu p { margin: 0; }
+.lu p { color: var(--mute); font-size: 13.5px; line-height: 1.5; }
+.lu p b { color: var(--ink); }
+.lu label { display: grid; gap: 4px; font-weight: 600; font-size: 13.5px; }
+.lu input, .lu select { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: var(--radius-md); padding: 8px 10px; font-size: 15px; width: 100%; }
+#lu-check { font-size: 13.5px; line-height: 1.5; color: var(--mute); min-height: 20px; }
+.lu-warn { color: var(--warn); font-weight: 600; }
+.lu-act { display: flex; gap: 8px; justify-content: flex-end; }
+.lu-del { color: var(--bad); margin-right: auto; }
+.lu-link { border: 0; background: none; padding: 3px 0; color: var(--brand); font-size: 12.5px; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
