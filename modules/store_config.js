@@ -3,10 +3,10 @@ const path = require('path');
 
 const DEFAULT_STORE_CONFIG = {
   store_code: 'KETERE',
-  store_name: 'QUALITY SUPERSTORES',
-  branch_label: 'Ketere Branch',
-  address: '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State',
-  phones: '',
+  store_name: 'Quality Superstores Limited',
+  branch_label: 'Ketere',
+  address: '16, Ogo Oluwa St, Ketere Market, Ogun',
+  phones: '09050608146, +2348037649971',
   receipt_prefix: 'QS',
   zoho_org_id: '943392252',
   zoho_location_id: '1560234000000095116',
@@ -43,7 +43,7 @@ function normalizeStoreConfig(raw) {
     store_name: String(src.store_name || DEFAULT_STORE_CONFIG.store_name).trim(),
     branch_label: String(src.branch_label || branchFallback).trim(),
     address: String(src.address || addressFallback).trim(),
-    phones: String(src.phones || '').trim(),
+    phones: String(src.phones || (isOtherBranch ? '' : DEFAULT_STORE_CONFIG.phones)).trim(),
     receipt_prefix: normalizePrefix(src.receipt_prefix || DEFAULT_STORE_CONFIG.receipt_prefix),
     zoho_org_id: String(src.zoho_org_id || DEFAULT_STORE_CONFIG.zoho_org_id).trim(),
     zoho_location_id: String(src.zoho_location_id || DEFAULT_STORE_CONFIG.zoho_location_id).trim(),

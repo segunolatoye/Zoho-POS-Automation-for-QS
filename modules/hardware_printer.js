@@ -112,13 +112,13 @@ function formatItemTable(head, rows, width) {
   return { head: print(head), rows: rows.map(print) };
 }
 
-// Store name, branch, address and phone, as set for this store. Anything not set is left out.
+// Store name, address, phone and branch, as set for this store. Anything not set is left out.
 function storeHeader(options, width) {
   const lines = v => v ? wrapText(v, width).join('\n') + '\n' : '';
   return CMD.BOLD_ON + CMD.DOUBLE_HEIGHT_ON + lines(options.storeName || 'QUALITY SUPERSTORES') + CMD.NORMAL_TEXT
-    + CMD.BOLD_ON + lines(String(options.storeBranch || '').toUpperCase()) + CMD.BOLD_OFF
     + lines(options.storeAddress)
-    + (options.storePhones ? lines(`Tel: ${options.storePhones}`) : '');
+    + (options.storePhones ? lines(`Tel: ${options.storePhones}`) : '')
+    + CMD.BOLD_ON + lines(String(options.storeBranch || '').toUpperCase()) + CMD.BOLD_OFF;
 }
 
 function formatSingleEscPosReceipt(sale, options = {}) {

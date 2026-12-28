@@ -504,7 +504,7 @@ try {
   };
   for (const [paper, width] of [['80', 42], ['58', 32]]) {
     const head = text => text.split('\n').slice(0, 7);
-    assert(print(ketere, paper).every(t => t.includes('KETERE BRANCH') && t.includes('Sango') && head(t).every(l => l.length <= width)), `Ketere branch and address fit ${paper}mm printouts`);
+    assert(print(ketere, paper).every(t => /^KETERE$/m.test(t) && t.includes('Quality Superstores Limited') && t.includes('Tel: 09050608146, +2348037649971') && head(t).every(l => l.length <= width)), `Ketere branch and address fit ${paper}mm printouts`);
     assert(print({ ...fadina, phones: '0800 000 0000' }, paper).every(t => t.includes('FADINA HQ BRANCH') && t.includes('Tel: 0800 000 0000') && !/ketere/i.test(t)), `Fadina printouts on ${paper}mm carry Fadina details only`);
     assert(print(bare, paper).every(t => t.includes('FADINA HQ') && !/ketere|Tel:/i.test(t)), `A branch with no address set never prints Ketere's (${paper}mm)`);
   }

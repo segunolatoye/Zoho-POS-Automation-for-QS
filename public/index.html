@@ -1660,9 +1660,9 @@ let state = {
   installedPrinters: [],
   storeConfig: {
     store_code: 'KETERE',
-    store_name: 'QUALITY SUPERSTORES',
-    branch_label: 'Ketere Branch',
-    address: '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State',
+    store_name: 'Quality Superstores Limited',
+    branch_label: 'Ketere',
+    address: '16, Ogo Oluwa St, Ketere Market, Ogun',
     receipt_prefix: 'QS',
     zoho_location_id: '1560234000000095116',
     zoho_location_name: 'KETERE'
@@ -1676,10 +1676,10 @@ let state = {
     copies: 2,
     hdr: true,
     vat: false,
-    companyName: 'QUALITY SUPERSTORES',
-    address: '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State',
-    phones: '',
-    branch: 'Ketere Branch',
+    companyName: 'Quality Superstores Limited',
+    address: '16, Ogo Oluwa St, Ketere Market, Ogun',
+    phones: '09050608146, +2348037649971',
+    branch: 'Ketere',
     salesperson: ''
   }
 };
@@ -1696,10 +1696,10 @@ try {
         state.pp.destination = 'direct';
       }
       if (state.pp.address === 'Ketere Market Road, Saki, Oyo State') {
-        state.pp.address = '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State';
+        state.pp.address = '16, Ogo Oluwa St, Ketere Market, Ogun';
       }
       // Sample numbers from an early version, never the store's own
-      if (state.pp.phones === '0803 456 7890, 0812 345 6789') state.pp.phones = '';
+      if (state.pp.phones === '0803 456 7890, 0812 345 6789') state.pp.phones = '09050608146, +2348037649971';
       if (!state.pp.copies || state.pp.copies < 2) {
         state.pp.copies = 2;
       }
@@ -1831,7 +1831,8 @@ function applyStoreConfig(cfg) {
   if (cfg.store_name) state.pp.companyName = cfg.store_name;
   state.pp.address = cfg.address || '';
   state.pp.branch = cfg.branch_label || '';
-  if (cfg.phones) state.pp.phones = cfg.phones;
+  // A branch with no number set must not show another branch's
+  if (cfg.phones || state.pp.phones === '09050608146, +2348037649971') state.pp.phones = cfg.phones || '';
 }
 
 async function loadStoreConfig() {
@@ -5136,9 +5137,9 @@ async function triggerPullSync() {
 function storeHeaderHTML(p) {
   return `
       <div class="rc-c rc-b" style="font-size:16px;letter-spacing:0.8px;margin-bottom:2px">${escapeHtml(p.companyName || 'QUALITY SUPERSTORES')}</div>
-      ${p.branch ? `<div class="rc-c rc-b" style="font-size:12.5px">${escapeHtml(p.branch.toUpperCase())}</div>` : ''}
       ${p.address ? `<div class="rc-c" style="font-size:12px;line-height:1.25">${escapeHtml(p.address)}</div>` : ''}
-      ${p.phones ? `<div class="rc-c" style="font-size:12px">Tel: ${escapeHtml(p.phones)}</div>` : ''}`;
+      ${p.phones ? `<div class="rc-c" style="font-size:12px">Tel: ${escapeHtml(p.phones)}</div>` : ''}
+      ${p.branch ? `<div class="rc-c rc-b" style="font-size:12.5px">${escapeHtml(p.branch.toUpperCase())}</div>` : ''}`;
 }
 
 function tickHTML(s, p, copyLabel = '') {
