@@ -76,6 +76,51 @@ function padLeft(str, len) {
   return s.length >= len ? s.slice(0, len) : ' '.repeat(len - s.length) + s;
 }
 
+// Break text at spaces to fit a column. Only a word longer than the column is split.
+function wrapText(str, len) {
+  const lines = [];
+  let line = '';
+  for (let word of String(str || '').trim().split(/\s+/)) {
+    if (line && line.length + 1 + word.length <= len) { line += ' ' + word; continue; }
+    if (line) lines.push(line);
+    while (word.length > len) { lines.push(word.slice(0, len)); word = word.slice(len); }
+    line = word;
+  }
+  lines.push(line);
+  return lines;
+}
+
+// Label on the left, value on the right. The value is never cut; it takes its own lines when both cannot fit.
+function row(label, value, width) {
+  const l = String(label), v = String(value);
+  if (l.length + 1 + v.length <= width) return l + padLeft(v, width - l.length) + '\n';
+  return l + '\n' + wrapText(v, width).map(x => padLeft(x, width) + '\n').join('');
+}
+
+// Rows of [name, ...figures]. Figure columns take the width they need and the name wraps in what is left.
+function formatItemTable(head, rows, width) {
+  const cols = head.slice(1).map((h, i) => 1 + Math.max(h.length, ...rows.map(r => r[i + 1].length)));
+  const nameWidth = width - cols.reduce((a, b) => a + b, 0);
+  const figures = r => cols.map((w, i) => padLeft(r[i + 1], w)).join('');
+  // Very large figures on narrow paper: give the name the full width and put the figures below it.
+  const stacked = nameWidth < 10;
+  const print = r => {
+    if (stacked) return wrapText(r[0], width).join('\n') + '\n' + r.slice(1).join('  ').padStart(width) + '\n';
+    const [first, ...rest] = wrapText(r[0], nameWidth);
+    return padRight(first, nameWidth) + figures(r) + '\n' + rest.map(x => x + '\n').join('');
+  };
+  return { head: print(head), rows: rows.map(print) };
+}
+
+// Store name, address, phone and branch, as set for this store. Anything not set is left out.
+function storeHeader(options, width) {
+  const lines = v => v ? wrapText(v, width).join('\n') + '\n' : '';
+  return CMD.BOLD_ON + CMD.DOUBLE_HEIGHT_ON + lines(options.storeName || 'QUALITY SUPERSTORES') + CMD.NORMAL_TEXT
+    + lines(options.storeAddress)
+    + (options.storePhones ? lines(`Tel: ${options.storePhones}`) : '')
+    + CMD.BOLD_ON + lines(String(options.storeBranch || '').toUpperCase()) + CMD.BOLD_OFF;
+}
+
 function formatSingleEscPosReceipt(sale, options = {}) {
   const width = options.paper === '58' ? 32 : 42;
   const divider = '-'.repeat(width);
@@ -91,11 +136,7 @@ function formatSingleEscPosReceipt(sale, options = {}) {
 
   // Header
   p += CMD.ALIGN_CENTER;
-  p += CMD.BOLD_ON + CMD.DOUBLE_HEIGHT_ON;
-  p += 'QUALITY SUPERSTORES\n';
-  p += CMD.NORMAL_TEXT;
-  p += '16, Ogo Oluwa St, Ketere Market,\nSango, Ogun State\n';
-  p += 'Tel: +234 803 000 0000\n';
+  p += storeHeader(options, width);
   if (options.copyLabel) {
     p += CMD.BOLD_ON + `*** ${options.copyLabel} ***\n` + CMD.BOLD_OFF;
   }
@@ -103,46 +144,38 @@ function formatSingleEscPosReceipt(sale, options = {}) {
 
   // Sale Metadata
   p += CMD.ALIGN_LEFT;
-  p += `Receipt #:  ${sale.receipt_number || sale.order_id || 'N/A'}\n`;
-  p += `Date:       ${sale.date || new Date().toLocaleString()}\n`;
-  p += `Tilled By:  ${sale.tilled_by || sale.salesperson || 'Staff'}\n`;
-  p += `Customer:   ${sale.customer_name || 'Walk in Customer'}\n`;
+  // Long values go onto their own line rather than off the edge of the paper.
+  const field = (label, value) => {
+    const lines = wrapText(value, width - 12);
+    return String(value).length + 12 > width && !/\s/.test(String(value).trim())
+      ? row(label, value, width)
+      : padRight(label, 12) + lines.join('\n' + ' '.repeat(12)) + '\n';
+  };
+  p += field('Receipt #:', sale.receipt_number || sale.order_id || 'N/A');
+  p += field('Date:', sale.date || new Date().toLocaleString());
+  p += field('Tilled By:', sale.tilled_by || sale.salesperson || 'Staff');
+  p += field('Customer:', sale.customer_name || 'Walk in Customer');
   if (sale.without_price) {
-    p += CMD.BOLD_ON + `*** DELIVERY NOTE / WAYBILL (NO PRICES) ***\n` + CMD.BOLD_OFF;
+    p += CMD.BOLD_ON + `** DELIVERY NOTE / WAYBILL **\n` + CMD.BOLD_OFF;
   }
   p += doubleDivider + '\n';
 
   // Line Items
   const isNoPrice = !!sale.without_price;
-  if (isNoPrice) {
-    p += padRight('ITEM', width - 8) + padLeft('QTY', 8) + '\n';
-  } else if (width === 32) {
-    p += padRight('ITEM', 18) + padLeft('TOTAL', 14) + '\n';
-  } else {
-    p += padRight('ITEM', 22) + padLeft('QTY', 6) + padLeft('PRICE', 7) + padLeft('TOTAL', 7) + '\n';
-  }
+  const table = formatItemTable(
+    isNoPrice ? ['ITEM', 'QTY'] : ['ITEM', 'QTY', 'PRICE', 'TOTAL'],
+    (sale.line_items || []).map(item => {
+      const qty = item.quantity || 1;
+      const price = parseFloat(item.unit_price || item.rate) || 0;
+      const total = parseFloat(item.total || (qty * price)) || 0;
+      const cells = [`${item.name || item.item_name || 'Item'} (${item.unit || 'PCS'})`, String(qty)];
+      return isNoPrice ? cells : [...cells, price.toLocaleString('en-NG'), total.toLocaleString('en-NG')];
+    }),
+    width
+  );
+  p += CMD.BOLD_ON + table.head + CMD.BOLD_OFF;
   p += divider + '\n';
-
-  for (const item of (sale.line_items || [])) {
-    const name = item.name || item.item_name || 'Item';
-    const qty = item.quantity || 1;
-    const unit = item.unit || 'PCS';
-    const price = parseFloat(item.unit_price || item.rate) || 0;
-    const total = parseFloat(item.total || (qty * price)) || 0;
-
-    p += CMD.BOLD_ON + `${name} (${unit})\n` + CMD.BOLD_OFF;
-    const qtyStr = `${qty} ${unit}`;
-    const priceStr = price.toLocaleString('en-NG');
-    const totStr = total.toLocaleString('en-NG');
-
-    if (isNoPrice) {
-      p += padRight(`  Quantity:`, width - 12) + padLeft(qtyStr, 12) + '\n';
-    } else if (width === 32) {
-      p += padRight(`  ${qtyStr} @ ${priceStr}`, 18) + padLeft(totStr, 14) + '\n';
-    } else {
-      p += padRight(`  ${qtyStr}`, 20) + padLeft(priceStr, 11) + padLeft(totStr, 11) + '\n';
-    }
-  }
+  p += table.rows.join('');
 
   p += divider + '\n';
 
@@ -154,33 +187,32 @@ function formatSingleEscPosReceipt(sale, options = {}) {
 
   if (!isNoPrice) {
     if (discount > 0) {
-      p += padRight('Subtotal:', width - 15) + padLeft(formatNaira(subtotal), 15) + '\n';
-      p += padRight('Discount:', width - 15) + padLeft('-' + formatNaira(discount), 15) + '\n';
+      p += row('Subtotal:', formatNaira(subtotal), width);
+      p += row('Discount:', '-' + formatNaira(discount), width);
     }
 
     p += CMD.BOLD_ON + CMD.DOUBLE_HEIGHT_ON;
-    p += padRight('TOTAL DUE:', width - 17) + padLeft(formatNaira(grandTotal), 17) + '\n';
+    p += row('TOTAL DUE:', formatNaira(grandTotal), width);
     p += CMD.NORMAL_TEXT;
 
     p += divider + '\n';
     const payMode = (sale.payment_mode || (isCredit ? 'CREDIT / ON ACCOUNT' : 'CASH')).toUpperCase();
-    const modeLen = Math.max(payMode.length, 16);
-    p += padRight(`Payment Mode:`, width - modeLen) + padLeft(payMode, modeLen) + '\n';
-    p += padRight(`Amount Paid:`, width - 15) + padLeft(formatNaira(sale.amount_paid || (isCredit ? 0 : grandTotal)), 15) + '\n';
+    p += row('Payment Mode:', payMode, width);
+    p += row(`Amount Paid:`, formatNaira(sale.amount_paid || (isCredit ? 0 : grandTotal)), width);
 
     if (isCredit) {
       p += CMD.BOLD_ON;
-      p += padRight('BILLED TO ACCOUNT:', width - 17) + padLeft(formatNaira(grandTotal), 17) + '\n';
+      p += row('BILLED TO ACCOUNT:', formatNaira(grandTotal), width);
       p += CMD.BOLD_OFF;
     } else if (payMode === 'CASH' || (sale.change && sale.change > 0)) {
       const change = parseFloat(sale.change) || 0;
-      p += padRight('Change Due:', width - 15) + padLeft(formatNaira(change), 15) + '\n';
+      p += row('Change Due:', formatNaira(change), width);
     }
   } else {
     p += CMD.BOLD_ON;
-    p += padRight('TOTAL ITEMS DELIVERED:', width - 10) + padLeft(String((sale.line_items || []).length), 10) + '\n';
+    p += row('TOTAL ITEMS DELIVERED:', String((sale.line_items || []).length), width);
     if (isCredit) {
-      p += padRight('STATUS:', width - 18) + padLeft('ON ACCOUNT', 18) + '\n';
+      p += row('STATUS:', 'ON ACCOUNT', width);
     }
     p += CMD.BOLD_OFF;
   }
@@ -225,10 +257,7 @@ function formatSingleEscPosZReport(report, options = {}) {
 
   // Header
   p += CMD.ALIGN_CENTER;
-  p += CMD.BOLD_ON + CMD.DOUBLE_HEIGHT_ON;
-  p += 'QUALITY SUPERSTORES\n';
-  p += CMD.NORMAL_TEXT;
-  p += '16, Ogo Oluwa St, Ketere Market,\nSango, Ogun State\n';
+  p += storeHeader(options, width);
   p += CMD.BOLD_ON;
   p += '*** SHIFT CLOSE / Z-REPORT ***\n';
   if (options.copyLabel) {
@@ -250,19 +279,19 @@ function formatSingleEscPosZReport(report, options = {}) {
   p += CMD.BOLD_ON;
   p += 'SALES REVENUE SUMMARY\n';
   p += CMD.BOLD_OFF;
-  p += padRight('Total Completed Sales:', width - 10) + padLeft(String(report.total_sales || 0), 10) + '\n';
-  p += padRight('Gross Sales Revenue:', width - 16) + padLeft(formatNaira(report.gross_revenue || 0), 16) + '\n';
+  p += row('Total Completed Sales:', String(report.total_sales || 0), width);
+  p += row('Gross Sales Revenue:', formatNaira(report.gross_revenue || 0), width);
   p += divider + '\n';
 
   // Payment Breakdown
   p += CMD.BOLD_ON;
   p += 'TENDER BREAKDOWN\n';
   p += CMD.BOLD_OFF;
-  p += padRight(`Cash (${report.cash_count || 0} sales):`, width - 15) + padLeft(formatNaira(report.cash_total || 0), 15) + '\n';
-  p += padRight(`Moniepoint (${report.card_count || 0} sales):`, width - 15) + padLeft(formatNaira(report.card_total || 0), 15) + '\n';
-  p += padRight(`First Bank (${report.transfer_count || 0} sales):`, width - 15) + padLeft(formatNaira(report.transfer_total || 0), 15) + '\n';
+  p += row(`Cash (${report.cash_count || 0} sales):`, formatNaira(report.cash_total || 0), width);
+  p += row(`Moniepoint (${report.card_count || 0} sales):`, formatNaira(report.card_total || 0), width);
+  p += row(`First Bank (${report.transfer_count || 0} sales):`, formatNaira(report.transfer_total || 0), width);
   if ((report.credit_total || 0) > 0) {
-    p += padRight(`Credit/Debt (${report.credit_count || 0} sales):`, width - 15) + padLeft(formatNaira(report.credit_total || 0), 15) + '\n';
+    p += row(`Credit/Debt (${report.credit_count || 0} sales):`, formatNaira(report.credit_total || 0), width);
   }
   p += doubleDivider + '\n';
 
@@ -270,13 +299,13 @@ function formatSingleEscPosZReport(report, options = {}) {
   p += CMD.BOLD_ON;
   p += 'CASH RECONCILIATION\n';
   p += CMD.BOLD_OFF;
-  p += padRight('Opening Cash Float:', width - 15) + padLeft(formatNaira(report.opening_float || 0), 15) + '\n';
-  p += padRight('(+) Cash Collected:', width - 15) + padLeft(formatNaira(report.cash_total || 0), 15) + '\n';
+  p += row('Opening Cash Float:', formatNaira(report.opening_float || 0), width);
+  p += row('(+) Cash Collected:', formatNaira(report.cash_total || 0), width);
   p += divider + '\n';
   const expectedCash = (report.opening_float || 0) + (report.cash_total || 0);
   p += CMD.BOLD_ON;
-  p += padRight('EXPECTED CASH:', width - 16) + padLeft(formatNaira(expectedCash), 16) + '\n';
-  p += padRight('COUNTED CASH:', width - 16) + padLeft(formatNaira(report.counted_cash || 0), 16) + '\n';
+  p += row('EXPECTED CASH:', formatNaira(expectedCash), width);
+  p += row('COUNTED CASH:', formatNaira(report.counted_cash || 0), width);
   p += CMD.BOLD_OFF;
 
   const variance = (report.counted_cash || 0) - expectedCash;
@@ -285,7 +314,7 @@ function formatSingleEscPosZReport(report, options = {}) {
   if (variance < 0) varLabel = `SHORT (-${formatNaira(Math.abs(variance))})`;
 
   p += CMD.BOLD_ON + CMD.DOUBLE_HEIGHT_ON;
-  p += padRight('VARIANCE:', width - 16) + padLeft(varLabel, 16) + '\n';
+  p += row('VARIANCE:', varLabel, width);
   p += CMD.NORMAL_TEXT;
   p += doubleDivider + '\n';
 

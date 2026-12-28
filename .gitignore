@@ -24,6 +24,9 @@ desktop.ini
 *.xlsx
 *.tsv
 *.csv
+!Zoho_Master_Opening_Balances_2026-10-19.csv
+!Zoho_Vendors_Direct_Import_2026-10-19.csv
+!Zoho_Customer_VITALI_Opening_Balance_2026-10-19.csv
 *.html
 *.png
 Zoho_*.json
@@ -89,6 +92,7 @@ audit_*.js
 auto_resolve_conflicts.js
 build_*.js
 apply_*.js
+!scripts/apply_selling_prices.js
 analyze_*.js
 test_*.js
 !scripts/test_*.js

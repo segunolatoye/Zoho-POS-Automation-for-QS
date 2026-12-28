@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="/pos_icon_192.png">
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <style>
 :root {
@@ -122,7 +122,7 @@ button { cursor: pointer; transition: all 0.15s ease; }
   height: 100%;
   min-width: 960px;
   display: grid;
-  grid-template-rows: 58px 1fr 38px 28px;
+  grid-template-rows: 58px minmax(0, 1fr) 30px;
 }
 
 /* Modern Top Header */
@@ -282,7 +282,7 @@ button { cursor: pointer; transition: all 0.15s ease; }
 /* Body Layout */
 .body {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 220px minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -758,9 +758,8 @@ button { cursor: pointer; transition: all 0.15s ease; }
 .ln .nm {
   flex: 1;
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
   font-weight: 700;
   font-size: 12.5px;
   color: var(--ink);
@@ -1082,42 +1081,6 @@ input[type=number] {
   filter: grayscale(0.6);
 }
 
-/* Function Keys Bar */
-.fk {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 0 14px;
-  background: var(--panel);
-  border-top: 1px solid var(--line);
-  overflow-x: auto;
-}
-.fk button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-weight: 600;
-  font-size: 11.5px;
-  white-space: nowrap;
-  color: var(--mute);
-}
-.fk button:hover {
-  border-color: var(--brand);
-  color: var(--ink);
-  background: var(--panel);
-}
-.fk kbd {
-  font: 800 10px 'Plus Jakarta Sans', system-ui, sans-serif;
-  border-radius: 4px;
-  padding: 1px 5px;
-  background: var(--brand);
-  color: #FFFFFF;
-}
-
 /* Footer Status Bar */
 .sb {
   display: flex;
@@ -1137,12 +1100,25 @@ input[type=number] {
   min-height: 0;
 }
 .page h1 { margin: 0 0 18px; font-size: 21px; font-weight: 800; letter-spacing: -0.02em; }
+.price-table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+.price-table th, .price-table td { padding:8px 10px; border-bottom:1px solid var(--line); text-align:left; font-size:12.5px; }
+.price-table th { background:var(--panel-alt); color:var(--mute); font-size:11px; text-transform:uppercase; letter-spacing:0.04em; }
+.price-table tr.dirty td { background:var(--warnbg); }
+.price-inp { width:110px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; font-weight:700; background:var(--bg); color:var(--ink); }
+.unit-price-row { display:flex; flex-wrap:wrap; gap:10px; }
+.unit-price { display:flex; flex-direction:column; gap:3px; width:170px; }
+.unit-price .price-inp { width:130px; }
+.unit-price-head { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--mute); }
+.unit-price-head b { color:var(--ink); }
+.unit-price-head em { font-style:normal; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; text-transform:uppercase; }
+.unit-price-head em.zoho { background:var(--panel-alt); color:var(--mute); }
+.unit-price-head em.local { background:var(--warnbg); color:var(--warn); }
+.unit-price-warn { font-size:10px; color:var(--bad, #c0392b); line-height:1.25; white-space:normal; }
 .stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 20px;
-  max-width: 800px;
 }
 .stat {
   background: var(--panel);
@@ -1403,6 +1379,10 @@ tr:last-child td { border-bottom: 0; }
 .rc-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 4px 0; line-height: 1.35; }
 .rc-tbl th { border-bottom: 1.5px dashed #000; padding: 3px 0; font-weight: 700; font-size: 12px; text-transform: uppercase; }
 .rc-tbl td { padding: 3px 0; vertical-align: top; }
+/* Figures keep the width they need on one line; the item name wraps in the rest. */
+.rc-tbl th, .rc-tbl td { text-align: right; white-space: nowrap; padding-left: 6px !important; }
+.rc-tbl .nm { text-align: left; width: 100%; white-space: normal; overflow-wrap: anywhere; padding-left: 0 !important; }
+.rc .rc-r > span:last-child { text-align: right; overflow-wrap: anywhere; }
 
 #prt { display: none; }
 @media print {
@@ -1453,7 +1433,6 @@ tr:last-child td { border-bottom: 0; }
   .rc-tbl {
     width: 100% !important;
     font-size: 11.5px !important;
-    table-layout: fixed !important;
     margin: 3px 0 !important;
   }
   .rc-tbl th {
@@ -1464,7 +1443,6 @@ tr:last-child td { border-bottom: 0; }
   .rc-tbl td {
     font-size: 11.5px !important;
     padding: 2px 0 !important;
-    word-break: break-word !important;
   }
   .rc hr, .rc .rc-hr {
     border-top: 1px dashed #000 !important;
@@ -1494,7 +1472,7 @@ tr:last-child td { border-bottom: 0; }
 @keyframes toastUp { from { transform: translate(-50%, 8px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
 
 @media (max-width: 1180px) {
-  .body { grid-template-columns: 72px 1fr; }
+  .body { grid-template-columns: 72px minmax(0, 1fr); }
   .nav .gl, .nb, .nav kbd { display: none; }
   .nav button { font-size: 0; justify-content: center; padding: 14px 0; }
   .logo { font-size: 0; gap: 0; }
@@ -1599,6 +1577,7 @@ tr:last-child td { border-bottom: 0; }
 }
 .shake { animation: pin-shake 0.4s ease; }
 </style>
+<link rel="stylesheet" href="/design-system.css">
 </head>
 <body>
 <div class="app">
@@ -1606,21 +1585,6 @@ tr:last-child td { border-bottom: 0; }
   <div class="body">
     <nav class="nav" id="nav"></nav>
     <main id="main" style="min-height:0;display:flex;flex-direction:column"></main>
-  </div>
-
-  <div class="fk" aria-label="Function keys">
-    <button data-a="fk" data-k="F1"><kbd>F1</kbd>Help</button>
-    <button data-a="fk" data-k="F2"><kbd>F2</kbd>Search</button>
-    <button data-a="fk" data-k="F3"><kbd>F3</kbd>Sell / Orders</button>
-    <button data-a="fk" data-k="F4"><kbd>F4</kbd>Customer</button>
-    <button data-a="fk" data-k="F5" onclick="handleHoldRecallKey()"><kbd>F5</kbd>Hold / Recall</button>
-    <button data-a="fk" data-k="F6"><kbd>F6</kbd>Payment</button>
-    <button data-a="fk" data-k="F7"><kbd>F7</kbd>Price Manager</button>
-    <button data-a="fk" data-k="F8"><kbd>F8</kbd>Charge</button>
-    <button data-a="fk" data-k="F9"><kbd>F9</kbd>Sync</button>
-    <button data-a="fk" data-k="F10"><kbd>F10</kbd>Theme</button>
-    <button data-a="fk" data-k="F11" onclick="openCashDrawer()"><kbd>F11</kbd>Drawer</button>
-    <button data-a="fk" data-k="F12"><kbd>F12</kbd>Print</button>
   </div>
 
   <footer class="sb" id="sb"></footer>
@@ -1632,6 +1596,8 @@ tr:last-child td { border-bottom: 0; }
 <div id="ov"></div>
 <div id="lock-ov" style="display:none"></div>
 
+<script src="/local-units.js"></script>
+<script src="/daily-summary.js"></script>
 <script>
 const NGN = n => '₦' + Math.round(n).toLocaleString('en-NG');
 const T = t => new Date(t).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
@@ -1660,6 +1626,9 @@ let state = {
   customer: { id: '1560234000000095179', name: 'Walk-in Customer' },
   cat: 'All',
   q: '',
+  priceQ: '',
+  priceCat: 'All',
+  priceDrafts: {},
   ordersSearch: '',
   ordersSearchId: '',
   ordersSearchText: '',
@@ -1689,6 +1658,15 @@ let state = {
   lanIp: '192.168.100.18',
   lanUrl: 'http://192.168.100.18:3001',
   installedPrinters: [],
+  storeConfig: {
+    store_code: 'KETERE',
+    store_name: 'Quality Superstores Limited',
+    branch_label: 'Ketere',
+    address: '16, Ogo Oluwa St, Ketere Market, Ogun',
+    receipt_prefix: 'QS',
+    zoho_location_id: '1560234000000095116',
+    zoho_location_name: 'KETERE'
+  },
   pp: {
     destination: 'direct', // 'direct' (Silent thermal print without dialog) or 'browser' (Manual print dialog)
     autoPrint: true,
@@ -1698,10 +1676,10 @@ let state = {
     copies: 2,
     hdr: true,
     vat: false,
-    companyName: 'QUALITY SUPERSTORES',
-    address: '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State',
-    phones: '0803 456 7890, 0812 345 6789',
-    branch: 'KETERE BRANCH',
+    companyName: 'Quality Superstores Limited',
+    address: '16, Ogo Oluwa St, Ketere Market, Ogun',
+    phones: '09050608146, +2348037649971',
+    branch: 'Ketere',
     salesperson: ''
   }
 };
@@ -1717,9 +1695,11 @@ try {
       if (state.pp.destination === 'terminal' || state.pp.destination === 'server' || !state.pp.destination) {
         state.pp.destination = 'direct';
       }
-      if (state.pp.address === 'Ketere Market Road, Saki, Oyo State' || !state.pp.address) {
-        state.pp.address = '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State';
+      if (state.pp.address === 'Ketere Market Road, Saki, Oyo State') {
+        state.pp.address = '16, Ogo Oluwa St, Ketere Market, Ogun';
       }
+      // Sample numbers from an early version, never the store's own
+      if (state.pp.phones === '0803 456 7890, 0812 345 6789') state.pp.phones = '09050608146, +2348037649971';
       if (!state.pp.copies || state.pp.copies < 2) {
         state.pp.copies = 2;
       }
@@ -1845,6 +1825,34 @@ function calcTotals() {
   return { sub, n, disc, total };
 }
 
+// The store's own settings head every printout, including while the hub is offline.
+function applyStoreConfig(cfg) {
+  Object.assign(state.storeConfig, cfg);
+  if (cfg.store_name) state.pp.companyName = cfg.store_name;
+  state.pp.address = cfg.address || '';
+  state.pp.branch = cfg.branch_label || '';
+  // A branch with no number set must not show another branch's
+  if (cfg.phones || state.pp.phones === '09050608146, +2348037649971') state.pp.phones = cfg.phones || '';
+}
+
+async function loadStoreConfig() {
+  try {
+    const cached = JSON.parse(localStorage.getItem('qs_store_config') || 'null');
+    if (cached && cached.receipt_prefix) applyStoreConfig(cached);
+  } catch (e) {}
+  try {
+    const r = await fetch('/api/store-config', { cache: 'no-store' });
+    if (r.ok) {
+      const cfg = await r.json();
+      if (cfg && cfg.receipt_prefix) {
+        applyStoreConfig(cfg);
+        localStorage.setItem('qs_store_config', JSON.stringify(cfg));
+        if (state.isLocked) renderLockScreen();
+      }
+    }
+  } catch (e) {}
+}
+
 // Emergency Standalone Queue Accessors
 function getEmergencySalesQueue() {
   try {
@@ -1857,9 +1865,9 @@ function getEmergencySalesQueue() {
 // Load from server with persistent standalone offline fallback
 async function loadCatalog() {
   try {
-    const r = await fetch('/api/catalog');
+    const r = await fetch('/api/catalog', { cache: 'no-store' });
     if (r.ok) {
-      state.items = await r.json();
+      replaceItems(await r.json());
       try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(e) {}
       renderMain();
       return;
@@ -1930,12 +1938,16 @@ async function loadQueueStatus() {
       state.syncInfo = sRes.sync_info;
       if (prevSyncTime && sRes.sync_info.last_sync_time && prevSyncTime !== sRes.sync_info.last_sync_time) {
         Promise.all([
-          fetch('/api/catalog').then(r => r.json()).then(items => { state.items = items; }),
-          fetch('/api/customers').then(r => r.json()).then(custs => { state.customers = custs; })
+          fetch('/api/catalog', { cache: 'no-store' }).then(r => r.json()).then(items => {
+            replaceItems(items);
+            try { localStorage.setItem('qs_cached_catalog', JSON.stringify(items)); } catch(e) {}
+          }),
+          fetch('/api/customers', { cache: 'no-store' }).then(r => r.json()).then(custs => { state.customers = custs; })
         ]).then(() => {
           const active = document.activeElement;
-          const isSearching = active && active.id === 'q';
-          if (!isSearching) renderMain();
+          const isSearching = active && (active.id === 'q' || active.id === 'price-q' || (active.classList && active.classList.contains('price-inp')));
+          const editingPrices = state.view === 'prices' && Object.keys(state.priceDrafts || {}).length;
+          if (!isSearching && !editingPrices) renderMain();
         }).catch(() => {});
       }
     }
@@ -1943,6 +1955,7 @@ async function loadQueueStatus() {
     renderNav();
     renderSb();
     if (state.view === 'orders') renderMain();
+    if (state.view === 'prices' && !Object.keys(state.priceDrafts || {}).length) renderMain();
   } catch(e) {
     state.hubOffline = true;
     renderTop();
@@ -2050,8 +2063,8 @@ function renderLockScreen() {
   el.innerHTML = `
     <div class="pin-card" id="pin-card">
       <div class="pin-logo">Q</div>
-      <h2 style="margin:8px 0 2px;font-size:18px;font-weight:800;letter-spacing:-0.5px">Quality Superstores</h2>
-      <p style="margin:0 0 16px;color:var(--mute);font-size:12px">Ketere Branch • Cash Register Locked</p>
+      <h2 style="margin:8px 0 2px;font-size:18px;font-weight:800;letter-spacing:-0.5px">${escapeHtml(state.storeConfig?.store_name || 'Quality Superstores')}</h2>
+      <p style="margin:0 0 16px;color:var(--mute);font-size:12px">${escapeHtml(state.storeConfig?.branch_label || 'Ketere Branch')} • Cash Register Locked</p>
 
       <div class="pin-dots">
         <span class="pdot ${pin.length >= 1 ? 'filled' : ''}"></span>
@@ -2114,7 +2127,7 @@ async function submitPin() {
     }).then(r => r.json());
 
     if (res && res.success && res.user) {
-      state.user = res.user;
+      state.user = { ...res.user, pin };
       sessionStorage.setItem('pos_user', JSON.stringify(res.user));
       state.isLocked = false;
       state.pinInput = '';
@@ -2161,8 +2174,8 @@ async function submitPin() {
     }
 
     if (fallbackUser) {
-      state.user = fallbackUser;
-      sessionStorage.setItem('pos_user', JSON.stringify(fallbackUser));
+      state.user = { ...fallbackUser, pin };
+      sessionStorage.setItem('pos_user', JSON.stringify({ id: fallbackUser.id, name: fallbackUser.name, role: fallbackUser.role, terminal_id: fallbackUser.terminal_id }));
       state.isLocked = false;
       state.pinInput = '';
       if (fallbackUser.terminal_id) {
@@ -2194,6 +2207,8 @@ function lockRegister() {
   state.isLocked = true;
   state.pinInput = '';
   state.user = null;
+  clearDailySummary();
+  state.priceDrafts = {};
   sessionStorage.removeItem('pos_user');
   renderLockScreen();
   renderTop();
@@ -2212,10 +2227,22 @@ function toggleTheme() {
 }
 
 // Nav Bar
+function persistSessionUser() {
+  if (!state.user) {
+    sessionStorage.removeItem('pos_user');
+    return;
+  }
+  sessionStorage.setItem('pos_user', JSON.stringify({
+    id: state.user.id,
+    name: state.user.name,
+    role: state.user.role,
+    terminal_id: state.user.terminal_id
+  }));
+}
+
 function renderNav() {
   const p = state.pendingCount;
   const isManagerOrFinance = state.user && (state.user.role === 'admin' || state.user.role === 'finance' || state.user.role === 'manager');
-
   $('#nav').innerHTML = `
     <small class="gl">Workspace</small>
     <button class="${state.view==='sell'?'on':''}" onclick="goView('sell')" title="Retail POS Checkout Register (F2)">
@@ -2229,6 +2256,13 @@ function renderNav() {
       ${p ? `<span class="badge">${p}</span>` : ''}
       <kbd>F3</kbd>
     </button>
+    ${state.user && state.user.role === 'admin' ? `
+    <button class="${state.view==='prices'?'on':''}" onclick="goView('prices')" title="Edit local selling prices">
+      <i class="fa-solid fa-tags" style="font-size:13px;width:16px;text-align:center;color:var(--warn)"></i>
+      <span>Local Prices</span>
+      <kbd>F7</kbd>
+    </button>
+    ` : ''}
 
     <small class="gl" style="margin-top:10px">Operations</small>
     <button onclick="openShiftCloseModal()" title="Daily Shift Close & Z-Report Cash Reconciliation (Ctrl+E)">
@@ -2236,12 +2270,11 @@ function renderNav() {
       <span>Shift / Z-Report</span>
       <kbd>Ctrl+E</kbd>
     </button>
-    ${isManagerOrFinance ? `
-      <button onclick="openPriceManager()" title="Product Live Price Manager (F7)">
-        <i class="fa-solid fa-tags" style="font-size:13px;width:16px;text-align:center;color:var(--warn)"></i>
-        <span>Price Manager</span>
-        <kbd>F7</kbd>
-      </button>
+    ${canSeeSummary() ? `
+    <button class="${state.view==='summary'?'on':''}" onclick="goView('summary')" title="Total cash, transfer and unpaid sales for a day">
+      <i class="fa-solid fa-scale-balanced" style="font-size:13px;width:16px;text-align:center"></i>
+      <span>Daily Summary</span>
+    </button>
     ` : ''}
     <button onclick="openCustomerModal()" title="Select customer ledger or check debtor balances (F4)">
       <i class="fa-solid fa-users" style="font-size:13px;width:16px;text-align:center;color:#0284c7"></i>
@@ -2330,7 +2363,7 @@ function renderSb() {
       <span>Auto-Backup: <b>11:59 PM</b></span>
     </span>` : ''}
     <span style="cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:600;padding:2px 8px;border-radius:4px;background:var(--soft);color:var(--brand)" onclick="openCashDrawer()" title="Kick Cash Drawer (F11)">
-      <i class="fa-solid fa-vault"></i> Open Drawer (<kbd style="font-size:10px">F11</kbd>)
+      <i class="fa-solid fa-vault"></i> Open Drawer
     </span>
     <span>${p} offline receipt(s) waiting</span>
     <span class="sp"></span>
@@ -2575,9 +2608,31 @@ async function applyRemoteSystemUpdate(isForce = false) {
 }
 
 function goView(v) {
+  if (v === 'prices' && !(state.user && state.user.role === 'admin')) {
+    toast('Only an admin can edit local prices.');
+    return;
+  }
+  if (v === 'summary' && !canSeeSummary()) {
+    toast('Only admin and finance can open the daily summary.');
+    return;
+  }
   state.view = v;
   renderNav();
   renderMain();
+  if (v === 'prices') refreshCatalogForPrices();
+  if (v === 'summary') loadDailySummary({ check: true });
+}
+
+async function refreshCatalogForPrices() {
+  try {
+    const r = await fetch('/api/catalog', { cache: 'no-store' });
+    if (!r.ok) return;
+    replaceItems(await r.json());
+    try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(e) {}
+    const active = document.activeElement;
+    const typing = active && (active.id === 'price-q' || (active.classList && active.classList.contains('price-inp')));
+    if (state.view === 'prices' && !typing && !Object.keys(state.priceDrafts || {}).length) renderMain();
+  } catch(e) {}
 }
 
 // Main Workspace (Crash-Proof Error Boundary)
@@ -2640,6 +2695,10 @@ function renderMain() {
           <aside class="cart" id="cart">${cartContent}</aside>
         </div>
       `;
+    } else if (state.view === 'prices') {
+      renderPriceEditorView();
+    } else if (state.view === 'summary') {
+      renderDailySummary();
     } else {
       renderOrdersView();
     }
@@ -2779,26 +2838,25 @@ function getUnitRatio(u) {
   return 1;
 }
 
+// Zoho stock_on_hand is already the base unit (pcs, roll, pack). The carton factor converts a carton sale into base units. It is not applied to the balance.
+function availableBaseStock(it) {
+  return Math.round((parseFloat(it?.stock) || 0) * 100) / 100;
+}
+
 // Inventory Count calculation across packaging units
 function getStockInfo(it, unitIdx) {
   const units = getItemUnits(it);
   const curIdx = unitIdx != null ? unitIdx : (itemPickUnit[it.id] || 0);
   const selectedUnit = units[curIdx] || units[0] || { name: 'pcs', unit_symbol: 'pcs', is_base: true };
 
-  const bulkUnit = units.find(u => u && !u.is_base) || units[units.length - 1] || selectedUnit;
   const baseUnit = units.find(u => u && u.is_base) || units[0] || selectedUnit;
-  const ratio = getUnitRatio(bulkUnit) || 1;
+  const ratio = getUnitRatio(selectedUnit) || 1;
 
-  // Raw recorded stock in bulk units
-  const rawBulk = parseFloat(it.stock) || 0;
-  
-  // Local quantity in cart
   const cartItem = state.cart[it.id];
   const cartRatio = cartItem ? getUnitRatio(units[cartItem.unitIndex]) : 1;
   const inCartBase = cartItem ? (cartItem.qty * cartRatio) : 0;
-  
-  // Total available in base units (packs / pieces)
-  const totalBase = Math.max(0, Math.round(rawBulk * ratio) - inCartBase);
+
+  const totalBase = Math.max(0, Math.round((availableBaseStock(it) - inCartBase) * 100) / 100);
 
   if (totalBase <= 0) {
     return {
@@ -2888,9 +2946,9 @@ function renderCatalogHTML() {
         <colgroup>
           <col style="width:auto">
           <col style="width:85px">
-          <col style="width:78px">
+          <col style="width:92px">
           <col style="width:88px">
-          <col style="width:90px">
+          <col style="width:112px">
           <col style="width:68px">
         </colgroup>
         <thead>
@@ -3020,11 +3078,7 @@ function addToCart(id) {
   const uIdx = state.cart[id] ? state.cart[id].unitIndex : (itemPickUnit[id] || 0);
   const selectedUnit = units[uIdx] || units[0];
   const unitRatio = getUnitRatio(selectedUnit);
-
-  const bulkUnit = units.find(u => !u.is_base) || units[units.length - 1];
-  const bulkRatio = getUnitRatio(bulkUnit);
-  const rawBulk = parseFloat(it.stock) || 0;
-  const maxAvailableBase = Math.round((rawBulk * bulkRatio) * 100) / 100;
+  const maxAvailableBase = availableBaseStock(it);
 
   if (maxAvailableBase <= 0) {
     playSound('error');
@@ -3109,10 +3163,7 @@ function handleCartQtyInput(id, val) {
   }
 
   const unitRatio = getUnitRatio(u);
-  const bulkUnit = units.find(unit => !unit.is_base) || units[units.length - 1];
-  const bulkRatio = getUnitRatio(bulkUnit);
-  const rawBulk = parseFloat(it.stock) || 0;
-  const maxAvailableBase = Math.round((rawBulk * bulkRatio) * 100) / 100;
+  const maxAvailableBase = availableBaseStock(it);
 
   const neededBase = Math.round((validQty * unitRatio) * 100) / 100;
   if (neededBase > maxAvailableBase) {
@@ -3160,10 +3211,7 @@ function setCartUnit(id, unitIdx) {
       const units = getItemUnits(it);
       const targetUnit = units[unitIdx] || units[0];
       const targetRatio = getUnitRatio(targetUnit);
-      const bulkUnit = units.find(u => !u.is_base) || units[units.length - 1];
-      const bulkRatio = getUnitRatio(bulkUnit);
-      const rawBulk = parseFloat(it.stock) || 0;
-      const maxAvailableBase = Math.round((rawBulk * bulkRatio) * 100) / 100;
+      const maxAvailableBase = availableBaseStock(it);
 
       // If switching to base unit, enforce whole integer
       if (targetUnit.is_base && state.cart[id].qty % 1 !== 0) {
@@ -3631,7 +3679,8 @@ function saveEmergencyStandaloneSale(payload) {
   localStorage.setItem(seqKey, String(seq));
 
   const timeStamp = Date.now().toString(36).slice(-4).toUpperCase();
-  const orderId = `QS-EMG-${termClean}-${timeStamp}-${String(seq).padStart(3, '0')}`;
+  const receiptPrefix = (state.storeConfig?.receipt_prefix || 'QS').replace(/-+$/, '');
+  const orderId = `${receiptPrefix}-EMG-${termClean}-${timeStamp}-${String(seq).padStart(3, '0')}`;
   const tiller = state.user?.name || 'Staff';
 
   const emgSale = {
@@ -3753,10 +3802,7 @@ async function chargeSale() {
       const cartEntry = state.cart[id];
       const unit = units[cartEntry.unitIndex] || units[0];
       const unitRatio = getUnitRatio(unit);
-      const bulkUnit = units.find(u => !u.is_base) || units[units.length - 1];
-      const bulkRatio = getUnitRatio(bulkUnit);
-      const rawBulk = parseFloat(it.stock) || 0;
-      const maxAvailableBase = Math.round((rawBulk * bulkRatio) * 100) / 100;
+      const maxAvailableBase = availableBaseStock(it);
       const requestedBase = Math.round((cartEntry.qty * unitRatio) * 100) / 100;
 
       if (maxAvailableBase <= 0) {
@@ -3877,11 +3923,8 @@ async function chargeSale() {
           const it = getItem(l.item_id);
           if (it) {
             const u = (it.units || []).find(x => (x.unit_symbol === l.unit || x.name === l.unit)) || it.units?.[0];
-            const ratio = getUnitRatio(u);
-            const bulkUnit = (it.units || []).find(x => !x.is_base) || it.units?.[it.units.length - 1];
-            const bulkRatio = getUnitRatio(bulkUnit);
-            const soldBulk = (l.quantity * ratio) / bulkRatio;
-            it.stock = Math.max(0, (parseFloat(it.stock) || 0) - soldBulk);
+            const soldBase = Math.round((l.quantity * getUnitRatio(u)) * 100) / 100;
+            it.stock = Math.max(0, Math.round((availableBaseStock(it) - soldBase) * 100) / 100);
           }
         });
         try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(err) {}
@@ -3966,6 +4009,7 @@ function setQuickTender(type, val) {
 function holdCurrentCart(silent = false) {
   if (!Object.keys(state.cart).length) return;
   const totals = calcTotals();
+  stampCartUnits();
   const held = {
     id: 'HOLD-' + Date.now().toString(36).toUpperCase(),
     time: new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' }),
@@ -4060,6 +4104,7 @@ function resumeHeldCart(idx) {
   }
 
   state.cart = JSON.parse(JSON.stringify(held.cart));
+  realignCartUnits();
   state.customer = { ...held.customer };
   state.disc = held.disc || 0;
   state.managerDiscountApproved = held.managerDiscountApproved || false;
@@ -4570,7 +4615,11 @@ function updateOrdersTableRows() {
         </td>
         <td><b style="font-size:13px">${NGN(s.total)}</b></td>
         <td>
-          ${isSynced ? `
+          ${isSynced && s.zoho_review ? `
+            <span class="st" style="background:#fff3bf;color:#d9480f;border:1px solid #ffd43b;white-space:nowrap" title="${escapeHtml(s.zoho_review)}">
+              <i class="fa-solid fa-triangle-exclamation"></i> Check in Zoho
+            </span>
+          ` : isSynced ? `
             <span class="st ok" style="white-space:nowrap"><i class="fa-solid fa-check"></i> Synced</span>
           ` : hasSyncError ? `
             <span class="st" style="background:#ffe3e3;color:#c92a2a;border:1px solid #ffa8a8;white-space:nowrap" title="${escapeHtml(s.last_sync_error || 'Sync Error')}">
@@ -4939,6 +4988,12 @@ function viewOrderDetails(saleId) {
           <button class="rs" onclick="closeModal()" style="font-size:16px;padding:4px 10px">✕</button>
         </div>
 
+        ${s.zoho_review && isSynced ? `
+          <div style="background:#fff9db;border:1px solid #ffd43b;padding:10px 14px;border-radius:8px;color:#d9480f;margin-bottom:14px;font-size:12px">
+            <b>Check invoice ${escapeHtml(s.zoho_invoice_number || '')} in Zoho:</b> ${escapeHtml(s.zoho_review)}
+          </div>
+        ` : ''}
+
         ${s.last_sync_error && !isSynced ? `
           <div style="background:#fff5f5;border:1px solid #ffa8a8;padding:10px 14px;border-radius:8px;color:#c92a2a;margin-bottom:14px;font-size:12px;display:flex;align-items:center;gap:10px">
             <i class="fa-solid fa-triangle-exclamation" style="font-size:16px;flex-shrink:0"></i>
@@ -5052,6 +5107,7 @@ async function triggerPullSync() {
   if (state.pulling) return;
   state.pulling = true;
   renderTop();
+  renderNav();
   renderMain();
 
   try {
@@ -5061,7 +5117,8 @@ async function triggerPullSync() {
     if (res.success) {
       await loadCatalog();
       await loadCustomers();
-      renderMain();
+      if (state.view === 'prices') renderPriceEditorView();
+      else renderMain();
       toast('✅ ' + (res.message || 'Synced items & customers successfully!'));
     } else {
       toast('⚠️ ' + (res.message || 'Failed to pull from Zoho'));
@@ -5071,17 +5128,22 @@ async function triggerPullSync() {
   } finally {
     state.pulling = false;
     renderTop();
+    renderNav();
     renderMain();
   }
 }
 
 // Thermal Receipt Modal & Printing
+function storeHeaderHTML(p) {
+  return `
+      <div class="rc-c rc-b" style="font-size:16px;letter-spacing:0.8px;margin-bottom:2px">${escapeHtml(p.companyName || 'QUALITY SUPERSTORES')}</div>
+      ${p.address ? `<div class="rc-c" style="font-size:12px;line-height:1.25">${escapeHtml(p.address)}</div>` : ''}
+      ${p.phones ? `<div class="rc-c" style="font-size:12px">Tel: ${escapeHtml(p.phones)}</div>` : ''}
+      ${p.branch ? `<div class="rc-c rc-b" style="font-size:12.5px">${escapeHtml(p.branch.toUpperCase())}</div>` : ''}`;
+}
+
 function tickHTML(s, p, copyLabel = '') {
   const dt = s.created_at ? new Date(s.created_at).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' }) : (s.date || '');
-  const comp = p.companyName || 'QUALITY SUPERSTORES';
-  const addr = p.address || '16, Ogo Oluwa St, Ketere Market, Sango, Ogun State';
-  const phones = p.phones || '0803 456 7890, 0812 345 6789';
-  const branch = p.branch || 'KETERE BRANCH';
   const cashier = s.tilled_by || s.salesperson || (state.user ? state.user.name : '') || 'Staff';
   const cust = s.customer_name || 'Walk in';
 
@@ -5105,9 +5167,7 @@ function tickHTML(s, p, copyLabel = '') {
 
   return `
     <div class="rc w${p.paper}">
-      <div class="rc-c rc-b" style="font-size:16px;letter-spacing:0.8px;margin-bottom:2px">${comp}</div>
-      <div class="rc-c" style="font-size:12px;line-height:1.25">${addr}</div>
-      <div class="rc-c" style="font-size:12px">Tel: ${phones}</div>
+      ${storeHeaderHTML(p)}
       ${copyLabel ? `<div class="rc-c rc-b" style="font-size:12.5px;margin:3px 0;letter-spacing:1px">*** ${copyLabel} ***</div>` : ''}
       ${isNoPrice ? `<div class="rc-c rc-b" style="font-size:13px;margin:4px 0;letter-spacing:0.5px">*** DELIVERY NOTE / WAYBILL ***</div>` : ''}
       <hr class="rc-hr">
@@ -5119,22 +5179,22 @@ function tickHTML(s, p, copyLabel = '') {
       <table class="rc-tbl">
         <thead>
           <tr>
-            <th style="text-align:left;width:${isNoPrice ? '70%' : '44%'}">Item</th>
-            <th style="text-align:center;width:${isNoPrice ? '30%' : '14%'}">Qty</th>
+            <th class="nm">Item</th>
+            <th>Qty</th>
             ${isNoPrice ? '' : `
-              <th style="text-align:right;width:20%">Rate</th>
-              <th style="text-align:right;width:22%">Amount</th>
+              <th>Rate</th>
+              <th>Amount</th>
             `}
           </tr>
         </thead>
         <tbody>
           ${(s.line_items || []).map(l => `
             <tr>
-              <td style="text-align:left;word-break:break-word;font-weight:600">${l.name}${l.unit_display ? ` <span style="font-size:10.5px;font-weight:normal">(${l.unit_display})</span>` : ''}</td>
-              <td style="text-align:center;font-weight:700">${l.quantity}</td>
+              <td class="nm" style="font-weight:600">${l.name}${l.unit_display ? ` <span style="font-size:10.5px;font-weight:normal">(${l.unit_display})</span>` : ''}</td>
+              <td style="font-weight:700">${l.quantity}</td>
               ${isNoPrice ? '' : `
-                <td style="text-align:right">${Math.round(l.rate).toLocaleString()}</td>
-                <td style="text-align:right;font-weight:700">${Math.round(l.total).toLocaleString()}</td>
+                <td>${Math.round(l.rate).toLocaleString()}</td>
+                <td style="font-weight:700">${Math.round(l.total).toLocaleString()}</td>
               `}
             </tr>
           `).join('')}
@@ -5249,6 +5309,7 @@ async function doDirectPrint(sale) {
         printer_name: targetPrinter,
         paper: state.pp.paper || '80',
         copies: numCopies,
+        phones: state.pp.phones,
         open_drawer: false
       })
     });
@@ -5665,126 +5726,257 @@ function pickCustomer(id) {
   }
 }
 
-// Price Manager Modal
-let activePMItem = null;
-let activePMManagerAuth = null;
-
 function openPriceManager() {
-  const isAuthorized = state.user && (state.user.role === 'admin' || state.user.role === 'finance' || state.user.role === 'manager');
-  if (!isAuthorized) {
-    openManagerOverrideModal({
-      reason: 'Cashiers cannot change prices. Manager or Finance PIN required to access Product Price Manager.',
-      onApprove: (manager) => {
-        activePMManagerAuth = manager;
-        toast(`Price Manager unlocked by ${manager.name}`);
-        showPriceManagerModal();
-      },
-      onReject: () => {
-        toast('❌ Access to Price Manager restricted to Manager or Finance.');
-      }
-    });
-    return;
-  }
-  activePMManagerAuth = null;
-  showPriceManagerModal();
+  goView('prices');
 }
 
-function showPriceManagerModal() {
-  $('#ov').innerHTML = `
-    <div class="ov">
-      <div class="modal" style="width:480px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-          <h3 style="margin:0"><i class="fa-solid fa-tags" style="color:var(--warn)"></i> Product Price Manager</h3>
-          <button class="btn" style="padding:2px 8px" onclick="closeModal()">✕</button>
+function getBulkUnits(it) {
+  return (it.units || []).filter(u => u && !u.is_base);
+}
+
+function getUnitKey(u) {
+  return String(u?.unit_symbol || u?.name || '').toLowerCase();
+}
+
+function getPriceDraft(it) {
+  const draft = (state.priceDrafts || {})[it.id];
+  const bulkPrices = {};
+  for (const u of getBulkUnits(it)) {
+    const key = getUnitKey(u);
+    bulkPrices[key] = draft && draft.units && draft.units[key] !== undefined
+      ? draft.units[key]
+      : (u.price != null ? u.price : (it.carton_price || 0));
+  }
+  return {
+    retail: draft && draft.retail !== undefined ? draft.retail : (it.retail_price || 0),
+    carton: draft && draft.carton !== undefined ? draft.carton : (it.carton_price || 0),
+    units: bulkPrices
+  };
+}
+
+function isPriceRowDirty(it) {
+  const draft = (state.priceDrafts || {})[it.id];
+  if (!draft) return false;
+  if (Number(draft.retail) !== Number(it.retail_price || 0)) return true;
+  const bulkUnits = getBulkUnits(it);
+  if (bulkUnits.length) {
+    for (const u of bulkUnits) {
+      const key = getUnitKey(u);
+      const val = draft.units && draft.units[key] !== undefined ? draft.units[key] : u.price;
+      if (Number(val) !== Number(u.price != null ? u.price : (it.carton_price || 0))) return true;
+    }
+    return false;
+  }
+  return Number(draft.carton) !== Number(it.carton_price || 0);
+}
+
+function renderPriceEditorView() {
+  if (!(state.user && state.user.role === 'admin')) {
+    $('#main').innerHTML = `<div class="page"><h1>Local Prices</h1><p style="color:var(--mute)">Only an admin can edit local selling prices.</p></div>`;
+    return;
+  }
+
+  const q = (state.priceQ || '').toLowerCase().trim();
+  const cat = (state.priceCat || 'All').toUpperCase();
+  const items = (state.items || []).filter(it => {
+    const matchQ = !q || (it.name || '').toLowerCase().includes(q) || (it.upc && String(it.upc).includes(q)) || (it.sku && String(it.sku).toLowerCase().includes(q));
+    const itemCat = (it.category || 'General').toUpperCase();
+    const matchCat = cat === 'ALL' || itemCat === cat;
+    return matchQ && matchCat;
+  });
+  const dirtyCount = (state.items || []).filter(isPriceRowDirty).length;
+  const maxBulk = Math.max(1, ...items.map(it => getBulkUnits(it).length));
+  const bulkHeaders = Array.from({ length: maxBulk }, (_, i) =>
+    `<th>Bulk Unit ${i + 1} (₦)<div style="font-weight:600;text-transform:none;letter-spacing:0">Local</div></th>`
+  ).join('');
+
+  const scrollTop = $('#price-scroll')?.scrollTop || 0;
+  $('#main').innerHTML = `
+    <div class="page">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+        <div>
+          <h1 style="margin:0 0 6px"><i class="fa-solid fa-tags" style="color:var(--warn)"></i> Local Prices</h1>
+          <small style="color:var(--mute);font-size:12px">Manage every till selling price here. A Zoho pull replaces the single-unit price. Carton, bag, and pack prices stay local. Use “Add unit” for a size Zoho does not have, such as a pack inside a carton.</small>
         </div>
-        <p style="margin:0 0 10px;color:var(--mute);font-size:12px">Search any product to update retail piece and carton prices live:</p>
-        <input class="search" style="width:100%;margin-bottom:10px" placeholder="Search product name..." oninput="searchPM(this.value)">
-        <div id="pm-results" style="max-height:160px;overflow:auto;display:grid;gap:4px;margin-bottom:12px"></div>
-        <div id="pm-editor" style="display:none;padding:12px;background:var(--bg);border-radius:8px">
-          <b id="pm-name" style="font-size:14px;display:block;margin-bottom:8px"></b>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-            <div>
-              <label style="font-size:11px;font-weight:700;color:var(--mute)">Single Unit Price (₦)</label>
-              <input id="pm-retail" type="number" style="width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;font-weight:700">
-            </div>
-            <div>
-              <label id="pm-bulk-label" style="font-size:11px;font-weight:700;color:var(--mute)">Bulk Unit Price (₦)</label>
-              <input id="pm-carton" type="number" style="width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;font-weight:700">
-            </div>
-          </div>
-          <button class="btn p" style="width:100%;margin-top:12px" onclick="savePriceUpdate()">Save Live Price</button>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn" id="price-discard-btn" onclick="discardPriceDrafts()" ${dirtyCount ? '' : 'disabled'}>Discard Changes</button>
+          <button class="btn p" id="price-save-btn" onclick="saveLocalPrices()" ${dirtyCount ? '' : 'disabled'}>Save ${dirtyCount ? dirtyCount + ' ' : ''}Local Price${dirtyCount === 1 ? '' : 's'}</button>
         </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <input class="search" id="price-q" style="min-width:260px;flex:1" placeholder="Search product name, SKU or barcode..." value="${escapeHtml(state.priceQ || '')}" oninput="handlePriceSearch(this.value)">
+        <select class="cat-select" onchange="handlePriceCategory(this.value)">
+          <option value="All" ${cat==='ALL'?'selected':''}>All Categories</option>
+          <option value="BEVERAGES" ${cat==='BEVERAGES'?'selected':''}>Beverages & Drinks</option>
+          <option value="FOODS" ${cat==='FOODS'?'selected':''}>Foods & Seasoning</option>
+          <option value="TOILETRIES" ${cat==='TOILETRIES'?'selected':''}>Toiletries</option>
+          <option value="BODY CARE" ${cat==='BODY CARE'?'selected':''}>Body Care</option>
+          <option value="HOUSEHOLD" ${cat==='HOUSEHOLD'?'selected':''}>Household</option>
+          <option value="GENERAL" ${cat==='GENERAL'?'selected':''}>General</option>
+        </select>
+      </div>
+      <div id="price-scroll" style="overflow:auto;max-height:calc(100vh - 240px)">
+        <table class="price-table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Base Unit (₦)<div style="font-weight:600;text-transform:none;letter-spacing:0">Zoho overrides on pull</div></th>
+              ${bulkHeaders}
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map(it => {
+              const draft = getPriceDraft(it);
+              const bulkUnits = getBulkUnits(it).slice().sort((a, b) => (Number(a.conversion_ratio) || 0) - (Number(b.conversion_ratio) || 0));
+              const baseUnit = (it.units || []).find(u => u && u.is_base);
+              const baseSym = String(baseUnit?.unit_symbol || baseUnit?.name || it.zoho_unit || 'pcs').toUpperCase();
+              const id = escapeHtml(it.id);
+              const single = parseFloat(draft.retail) || 0;
+              const unitCell = (label, sizeText, owner, value, field, warn) => `
+                <label class="unit-price">
+                  <span class="unit-price-head"><b>${escapeHtml(label)}</b><span>${escapeHtml(sizeText)}</span><em class="${owner === 'Zoho' ? 'zoho' : 'local'}">${owner}</em></span>
+                  <input class="price-inp" type="number" min="0" step="1" value="${value}" oninput="handlePriceDraft('${id}','${field}',this.value)">
+                  ${warn ? `<span class="unit-price-warn">${escapeHtml(warn)}</span>` : ''}
+                </label>`;
+              const baseTd = `<td>${unitCell(baseSym, '1 unit', 'Zoho', draft.retail, 'retail', '')}</td>`;
+              const bulkTds = Array.from({ length: maxBulk }, (_, i) => {
+                const u = bulkUnits[i];
+                if (!u) return `<td><span style="color:var(--mute)">—</span></td>`;
+                const k = getUnitKey(u);
+                const ratio = Number(u.conversion_ratio) || 1;
+                const price = parseFloat(draft.units[k]) || 0;
+                let warn = '';
+                if (!price) warn = 'Price not set';
+                else if (single && ratio > 1 && price <= single) warn = `Not above single price. ${ratio} × ₦${single.toLocaleString()} = ₦${(single * ratio).toLocaleString()}`;
+                return `<td>${unitCell(k.toUpperCase(), `${ratio} × ${baseSym.toLowerCase()}`, 'Local', draft.units[k], `unit:${escapeHtml(k)}`, warn)}${u.is_local_unit ? `<button type="button" class="lu-link" onclick="openLocalUnit('${id}', '${escapeHtml(k)}')">Change or remove</button>` : ''}</td>`;
+              }).join('');
+              return `
+                <tr class="${isPriceRowDirty(it) ? 'dirty' : ''}" data-price-row="${id}">
+                  <td>
+                    <b>${escapeHtml(it.name)}</b>
+                    ${it.upc ? `<div style="color:var(--mute);font-size:10px">${escapeHtml(it.upc)}</div>` : ''}
+                    <button type="button" class="lu-link" onclick="openLocalUnit('${id}')">Add unit</button>
+                  </td>
+                  ${baseTd}
+                  ${bulkTds}
+                </tr>
+              `;
+            }).join('') || `<tr><td colspan="${2 + maxBulk}" style="text-align:center;color:var(--mute);padding:24px">No products match this search.</td></tr>`}
+          </tbody>
+        </table>
       </div>
     </div>
   `;
+  $('#price-scroll').scrollTop = scrollTop;
 }
 
-function searchPM(q) {
-  const query = q.toLowerCase().trim();
-  const div = $('#pm-results');
-  if (!query) { div.innerHTML = ''; return; }
-  const matches = state.items.filter(it => it.name.toLowerCase().includes(query)).slice(0, 6);
-  div.innerHTML = matches.map(m => {
-    const bulkU = (m.units || []).find(u => !u.is_base);
-    const bulkLabel = bulkU ? (bulkU.unit_symbol || bulkU.name).toUpperCase() : 'Bulk';
-    return `
-      <div class="cust-bar" style="cursor:pointer" onclick="selectPMItem('${m.id}')">
-        <b>${m.name}</b>
-        <span style="font-size:11.5px;color:var(--mute)">Single: ${NGN(m.retail_price)} • ${bulkLabel}: ${NGN(m.carton_price)}</span>
-      </div>
-    `;
-  }).join('');
+function handlePriceSearch(val) {
+  state.priceQ = val;
+  renderPriceEditorView();
+  const input = $('#price-q');
+  if (input) {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
 }
 
-function selectPMItem(id) {
+function handlePriceCategory(val) {
+  state.priceCat = val;
+  renderPriceEditorView();
+}
+
+function handlePriceDraft(id, field, value) {
   const it = getItem(id);
   if (!it) return;
-  activePMItem = it;
-  $('#pm-name').innerText = it.name;
-  $('#pm-retail').value = it.retail_price;
-  $('#pm-carton').value = it.carton_price;
-  const bulkU = (it.units || []).find(u => !u.is_base);
-  const bulkLabel = bulkU ? `${(bulkU.unit_symbol || bulkU.name).toUpperCase()} Bulk Price (₦)` : 'Bulk Price (₦)';
-  const lbl = $('#pm-bulk-label');
-  if (lbl) lbl.innerText = bulkLabel;
-  $('#pm-editor').style.display = 'block';
+  if (!state.priceDrafts) state.priceDrafts = {};
+  const current = getPriceDraft(it);
+  const nextUnits = { ...(current.units || {}) };
+  let nextCarton = current.carton;
+  if (field.startsWith('unit:')) {
+    const key = field.slice(5);
+    nextUnits[key] = value;
+    const bulkUnits = getBulkUnits(it);
+    const topBulk = bulkUnits.reduce((a, b) => (!a || Number(b.conversion_ratio) > Number(a.conversion_ratio) ? b : a), null);
+    if (topBulk && getUnitKey(topBulk) === key) nextCarton = value;
+  } else if (field === 'carton') {
+    nextCarton = value;
+  }
+  state.priceDrafts[id] = {
+    retail: field === 'retail' ? value : current.retail,
+    carton: nextCarton,
+    units: nextUnits
+  };
+  const row = document.querySelector(`[data-price-row="${id}"]`);
+  if (row) row.classList.toggle('dirty', isPriceRowDirty(it));
+  updatePriceSaveButtons();
 }
 
-async function savePriceUpdate() {
-  if (!activePMItem) return;
-  const retail = parseFloat($('#pm-retail').value) || 0;
-  const carton = parseFloat($('#pm-carton').value) || 0;
+function updatePriceSaveButtons() {
+  const dirtyCount = (state.items || []).filter(isPriceRowDirty).length;
+  const saveBtn = $('#price-save-btn');
+  const discardBtn = $('#price-discard-btn');
+  if (saveBtn) {
+    saveBtn.disabled = !dirtyCount;
+    saveBtn.textContent = `Save ${dirtyCount ? dirtyCount + ' ' : ''}Local Price${dirtyCount === 1 ? '' : 's'}`;
+  }
+  if (discardBtn) discardBtn.disabled = !dirtyCount;
+}
 
+function discardPriceDrafts() {
+  state.priceDrafts = {};
+  renderPriceEditorView();
+}
+
+async function saveLocalPrices() {
+  if (!(state.user && state.user.role === 'admin' && state.user.pin)) {
+    toast('Admin login is required to save local prices.');
+    return;
+  }
+  const updates = (state.items || []).filter(isPriceRowDirty).map(it => {
+    const draft = getPriceDraft(it);
+    const unit_prices = {};
+    for (const [k, v] of Object.entries(draft.units || {})) {
+      unit_prices[k] = Math.round(parseFloat(v) || 0);
+    }
+    return {
+      item_id: it.id,
+      retail_price: Math.round(parseFloat(draft.retail) || 0),
+      carton_price: Math.round(parseFloat(draft.carton) || 0),
+      unit_prices
+    };
+  });
+  if (!updates.length) {
+    toast('No local price changes to save.');
+    return;
+  }
   try {
     const r = await fetch('/api/catalog/update-price', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        item_id: activePMItem.id,
-        retail_price: retail,
-        carton_price: carton,
-        user_role: state.user?.role || 'cashier',
-        manager_pin: activePMManagerAuth ? activePMManagerAuth.pin : undefined
+        user_id: state.user.id,
+        pin: state.user.pin,
+        updates
       })
     });
     const res = await r.json();
-    if (res.success) {
-      activePMItem.retail_price = retail;
-      activePMItem.carton_price = carton;
-      if (activePMItem.units && activePMItem.units.length) {
-        const b = activePMItem.units.find(u => u.is_base);
-        if (b) b.price = retail;
-        const c = activePMItem.units.find(u => !u.is_base);
-        if (c) c.price = carton;
-      }
-      closeModal();
-      renderMain();
-      toast(`✅ Prices updated for ${activePMItem.name}`);
-    } else {
-      toast('❌ Error: ' + res.message);
+    if (!res.success) {
+      toast('Error: ' + (res.message || 'Could not save local prices.'));
+      return;
     }
+    for (const item of res.items || []) {
+      const local = getItem(item.id);
+      if (!local) continue;
+      local.retail_price = item.retail_price;
+      local.carton_price = item.carton_price;
+      local.units = item.units || local.units;
+    }
+    state.priceDrafts = {};
+    try { localStorage.setItem('qs_cached_catalog', JSON.stringify(state.items)); } catch(e) {}
+    renderPriceEditorView();
+    toast(res.message || 'Local prices saved.');
   } catch(e) {
-    toast('❌ Failed to update price: ' + e.message);
+    toast('Failed to save local prices: ' + e.message);
   }
 }
 
@@ -5857,7 +6049,7 @@ async function renameAccountPrompt(userId, currentName) {
     if (res.success) {
       if (state.user && state.user.id === userId) {
         state.user.name = res.user.name;
-        sessionStorage.setItem('pos_user', JSON.stringify(state.user));
+        persistSessionUser();
       }
       toast(`✅ Account renamed to "${res.user.name}"`);
       openAccountsModal();
@@ -6365,7 +6557,8 @@ async function printShiftZReport() {
         body: JSON.stringify({
           report: report,
           printer_name: state.pp.printer === 'System default printer' ? '' : state.pp.printer,
-          paper: state.pp.paper || '80'
+          paper: state.pp.paper || '80',
+          phones: state.pp.phones
         })
       });
       const res = await r.json();
@@ -6492,8 +6685,7 @@ function tickZReportHTML(report, p) {
 
   return `
     <div class="rc ${paperClass}">
-      <div class="rc-c rc-b" style="font-size:13px;letter-spacing:0.5px">QUALITY SUPERSTORES</div>
-      <div class="rc-c" style="font-size:9.5px;margin-top:1px">16, Ogo Oluwa St, Ketere Market, Sango, Ogun State</div>
+      ${storeHeaderHTML(p)}
       <div class="rc-c rc-b" style="font-size:11px;margin:3px 0">*** SHIFT CLOSE / Z-REPORT ***</div>
       <hr class="rc-hr">
       <div class="rc-r" style="font-size:9.5px"><span>Report ID:</span><span>${report.report_id || 'N/A'}</span></div>
@@ -6567,7 +6759,7 @@ document.addEventListener('keydown', e => {
           <div class="row"><kbd class="kk">F4</kbd> <span>Select Customer</span></div>
           <div class="row"><kbd class="kk">F5</kbd> <span>Hold / Recall Parked Cart</span></div>
           <div class="row"><kbd class="kk">F6</kbd> <span>Cycle Payment Method (Cash, POS, Transfer, Split)</span></div>
-          ${isManagerOrFinance ? '<div class="row"><kbd class="kk">F7</kbd> <span>Open Price Manager</span></div>' : ''}
+          ${state.user && state.user.role === 'admin' ? '<div class="row"><kbd class="kk">F7</kbd> <span>Open Local Prices</span></div>' : ''}
           <div class="row"><kbd class="kk">F8</kbd> <span>Charge / Complete Sale</span></div>
           <div class="row"><kbd class="kk">F9</kbd> <span>Push Sales to Zoho (Shift+F9: Pull Stock & Cust)</span></div>
           <div class="row"><kbd class="kk">F10</kbd> <span>Toggle Theme</span></div>
@@ -6589,6 +6781,9 @@ document.addEventListener('keydown', e => {
   } else if (k === 'F4') {
     e.preventDefault();
     openCustomerModal();
+  } else if (k === 'F5' && !e.ctrlKey) {
+    e.preventDefault(); // F5 would otherwise reload the page and lose the cart
+    handleHoldRecallKey();
   } else if (k === 'F6') {
     e.preventDefault();
     const modes = ['Cash', 'Moniepoint POS', 'First Bank Transfer', 'Split', 'Credit / On Account'];
@@ -6677,7 +6872,7 @@ async function refreshCurrentUser() {
       if (match && (match.name !== state.user.name || match.role !== state.user.role)) {
         state.user.name = match.name;
         state.user.role = match.role;
-        sessionStorage.setItem('pos_user', JSON.stringify(state.user));
+        persistSessionUser();
         renderTop();
         renderLockScreen();
       }
@@ -6706,12 +6901,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       reg.update();
     }).catch(e => console.warn('PWA SW notice:', e));
   }
+  await loadStoreConfig();
   await initTerminal();
-  await loadInstalledPrinters();
   renderTop();
   renderNav();
   renderSb();
   renderMain();
+  loadInstalledPrinters();
   await loadCatalog();
   await loadCustomers();
   await loadQueueStatus();

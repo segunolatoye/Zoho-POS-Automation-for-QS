@@ -4,18 +4,43 @@ const path = require('path');
 const os = require('os');
 const dns = require('dns');
 const { chromium } = require('playwright-core');
-const { spawn, execSync } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
+const { saveLocalUnit, removeLocalUnit, refreshBulkPrice } = require('./modules/local_units');
 const hardwarePrinter = require('./modules/hardware_printer');
 const backupManager = require('./modules/backup_manager');
 const updateEngine = require('./scripts/update_pos');
+const {
+  parseZohoStock,
+  soldBaseQuantity,
+  replaceStockFromZoho,
+  applyPendingReservations,
+  mergePulledCatalog
+} = require('./modules/stock_balance');
+const {
+  findUnitGroup,
+  itemConversions,
+  applyMatchingConversionIds
+} = require('./modules/zoho_invoice_units');
+const { pushSaleToZoho } = require('./modules/zoho_sale_push');
+const { repairSyncedSales } = require('./modules/zoho_sale_repair');
+const { buildDailySummary, checkDayInZoho } = require('./modules/daily_summary');
+const {
+  loadStoreConfig,
+  formatOrderNumber,
+  parseOrderNumber,
+  publicStoreConfig
+} = require('./modules/store_config');
 
-// Global crash resilience: ensure unexpected network/DNS drops never kill POS server
+// Registered once. A second pair used to sit at the bottom of this file and logged the same crash twice.
 process.on('uncaughtException', (err) => {
-  console.error('[UNCAUGHT EXCEPTION]', err.message);
+  console.error('[POS Server] Uncaught exception:', err.message);
+  try { writeSyncLog('ERROR', `Uncaught exception: ${err.message}`); } catch (e) { }
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[UNHANDLED REJECTION]', reason?.message || reason);
+  const message = reason?.message || String(reason);
+  console.error('[POS Server] Unhandled rejection:', message);
+  try { writeSyncLog('WARN', `Unhandled rejection: ${message}`); } catch (e) { }
 });
 
 function getLocalIpAddress() {
@@ -51,8 +76,11 @@ const LOGS_DIR = path.join(__dirname, 'logs');
 const SYNC_LOG_PATH = path.join(LOGS_DIR, 'zoho_sync.log');
 const UNIT_GROUPS_PATH = path.join(DATA_DIR, 'unit_groups_cache.json');
 const SHIFTS_PATH = path.join(DATA_DIR, 'shift_reports.json');
+const DR_CHECKS_PATH = path.join(DATA_DIR, 'dr_checks.json');
 const ACTIVE_SHIFTS_PATH = path.join(DATA_DIR, 'active_shifts.json');
 const ORDER_SEQUENCE_PATH = path.join(DATA_DIR, 'order_sequence.json');
+const STORE_CONFIG = loadStoreConfig(DATA_DIR);
+console.log(`[StoreConfig] Active store: ${STORE_CONFIG.store_name} (${STORE_CONFIG.zoho_location_name} / ${STORE_CONFIG.zoho_location_id}) | Prefix: ${STORE_CONFIG.receipt_prefix}-`);
 
 // Bulletproof JSON reader: strips UTF-8 & UTF-16 Byte Order Marks (BOM) and handles corruption gracefully
 function safeReadJson(filePath, fallback = null) {
@@ -74,6 +102,36 @@ function safeReadJson(filePath, fallback = null) {
   }
 }
 
+// The person whose ID and PIN came with a request, if they hold one of these roles. Otherwise undefined.
+function findStaff(body, roles) {
+  return safeReadJson(path.join(DATA_DIR, 'pos_users.json'), []).find(u =>
+    roles.includes(u.role) && u.pin && String(u.id) === String(body?.user_id || '') && String(u.pin).trim() === String(body?.pin || '').trim());
+}
+
+function writeJsonAtomic(filePath, data) {
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  // Windows refuses the rename for a moment while antivirus or backup software has the file open.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return fs.renameSync(tmp, filePath);
+    } catch (e) {
+      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * attempt);
+    }
+  }
+}
+
+// Patch one queued sale on a fresh copy of the queue. A sync runs for many seconds while tills keep
+// selling, so writing back a copy loaded earlier would erase those sales. Must stay synchronous.
+function updateQueuedSale(saleId, patch) {
+  const queue = safeReadJson(QUEUE_PATH, []);
+  const sale = queue.find(s => s.id === saleId);
+  if (!sale) throw new Error(`Sale ${saleId} is no longer in the queue`);
+  Object.assign(sale, patch);
+  writeJsonAtomic(QUEUE_PATH, queue);
+}
+
 // Concurrency mutex lock: serializes checkout processing so simultaneous taps from multiple stations never race
 let saleProcessingLock = Promise.resolve();
 function withSaleLock(fn) {
@@ -84,29 +142,28 @@ function withSaleLock(fn) {
 
 // Atomic monotonic sequence counter: guarantees strictly sequential, unique order IDs across all stations
 function getNextOrderId(terminalId = 'TERM-01') {
+  const prefix = STORE_CONFIG.receipt_prefix;
   let currentMax = 0;
   const seqData = safeReadJson(ORDER_SEQUENCE_PATH, {});
-  if (seqData && typeof seqData.last_order_num === 'number') {
+  if (seqData && typeof seqData.last_order_num === 'number' && (!seqData.receipt_prefix || seqData.receipt_prefix === prefix)) {
     currentMax = seqData.last_order_num;
   }
   const q = safeReadJson(QUEUE_PATH, []);
   if (Array.isArray(q)) {
     for (const s of q) {
-      const m = (s.order_id || s.receipt_number || '').match(/QS-(\d+)/i);
-      if (m) {
-        const num = parseInt(m[1], 10);
-        if (num > currentMax) currentMax = num;
-      }
+      const num = parseOrderNumber(prefix, s.order_id || s.receipt_number);
+      if (num !== null && num > currentMax) currentMax = num;
     }
   }
   const nextNum = currentMax + 1;
   fs.writeFileSync(ORDER_SEQUENCE_PATH, JSON.stringify({
+    receipt_prefix: prefix,
     last_order_num: nextNum,
     updated_at: new Date().toISOString(),
     last_terminal: terminalId
   }, null, 2), 'utf8');
 
-  return `QS-${String(nextNum).padStart(5, '0')}`;
+  return formatOrderNumber(prefix, nextNum);
 }
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -123,18 +180,16 @@ if (!fs.existsSync(USERS_INIT_PATH)) {
 if (!fs.existsSync(CATALOG_PATH)) fs.writeFileSync(CATALOG_PATH, JSON.stringify([], null, 2), 'utf8');
 if (!fs.existsSync(CUSTOMERS_PATH)) fs.writeFileSync(CUSTOMERS_PATH, JSON.stringify([], null, 2), 'utf8');
 if (!fs.existsSync(ORDER_SEQUENCE_PATH)) {
+  const prefix = STORE_CONFIG.receipt_prefix;
   let initialMax = 0;
   const q = safeReadJson(QUEUE_PATH, []);
   if (Array.isArray(q)) {
     for (const s of q) {
-      const m = (s.order_id || s.receipt_number || '').match(/QS-(\d+)/i);
-      if (m) {
-        const num = parseInt(m[1], 10);
-        if (num > initialMax) initialMax = num;
-      }
+      const num = parseOrderNumber(prefix, s.order_id || s.receipt_number);
+      if (num !== null && num > initialMax) initialMax = num;
     }
   }
-  fs.writeFileSync(ORDER_SEQUENCE_PATH, JSON.stringify({ last_order_num: initialMax, updated_at: new Date().toISOString() }, null, 2), 'utf8');
+  fs.writeFileSync(ORDER_SEQUENCE_PATH, JSON.stringify({ receipt_prefix: prefix, last_order_num: initialMax, updated_at: new Date().toISOString() }, null, 2), 'utf8');
 }
 
 function formatLocalTime(d = new Date()) {
@@ -235,10 +290,17 @@ function getAvailableBrowserChannel() {
   return 'msedge';
 }
 
-function killOrphanBrowserProfileProcesses() {
+// Only touches browsers started on our own profile folder. The till itself runs in Chrome or Edge.
+function killOrphanBrowserProfileProcesses(userDataDir) {
+  const script = "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | " +
+    'Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($env:QS_ZOHO_PROFILE.ToLower()) } | ' +
+    'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }';
   try {
-    const { execSync } = require('child_process');
-    execSync('powershell -NoProfile -Command "Get-Process -Name chrome,msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"', { stdio: 'ignore', timeout: 6000 });
+    execFileSync('powershell', ['-NoProfile', '-Command', script], {
+      stdio: 'ignore',
+      timeout: 15000,
+      env: { ...process.env, QS_ZOHO_PROFILE: userDataDir }
+    });
   } catch (e) { }
 }
 
@@ -268,7 +330,7 @@ async function createZohoSession() {
   } catch (launchErr) {
     if (launchErr.message && launchErr.message.includes('Opening in existing browser session')) {
       console.warn('⚠️ Stale Chromium profile lock detected. Auto-clearing orphan processes and retrying...');
-      killOrphanBrowserProfileProcesses();
+      killOrphanBrowserProfileProcesses(userDataDir);
       cleanStaleProfileLocks(userDataDir);
       await new Promise(r => setTimeout(r, 1200));
       try {
@@ -294,7 +356,7 @@ async function createZohoSession() {
 
   try {
     const page = context.pages().length > 0 ? context.pages()[0] : await context.newPage();
-    const invOrgId = '943392252';
+    const invOrgId = STORE_CONFIG.zoho_org_id || '943392252';
 
     try {
       await page.goto(`https://pos.zoho.com/qualitysuperstores/index.do/zxapp/posapi/app/${invOrgId}?embeddingService=pos#/home/inventory-dashboard`, { waitUntil: 'domcontentloaded', timeout: 45000 });
@@ -331,8 +393,10 @@ async function createZohoSession() {
 }
 
 async function closeZohoSession(session) {
+  // No session means this caller never got the lock. Another sync may still hold it.
+  if (!session) return;
   try {
-    if (session && session.context) {
+    if (session.context) {
       await session.context.close().catch(() => { });
     }
   } finally {
@@ -380,9 +444,8 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
   const itemId = String(z.item_id);
   const name = z.name || 'Unnamed Product';
   const category = z.category_name || 'GENERAL';
-  const stock = z.stock_on_hand !== undefined && z.stock_on_hand !== null
-    ? Number(z.stock_on_hand)
-    : (z.available_stock !== undefined && z.available_stock !== null ? Number(z.available_stock) : 0);
+  const parsedStock = parseZohoStock(z);
+  const stock = parsedStock !== null ? parsedStock : 0;
   const retailPrice = Number(z.rate) || 0;
   const costPrice = Number(z.purchase_rate) || 0;
   const upc = String(z.upc || '').trim();
@@ -401,15 +464,19 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
       }
     }
   }
+  if (!matchedGroup) {
+    matchedGroup = findUnitGroup({ unit_group: unitGroup, unit_group_id: z.unit_group_id }, [...unitGroupsMap.values()]);
+  }
 
   const effectiveGroup = unitGroup || matchedGroup?.unit_group_name || '';
   const parsed = parseUnitGroup(effectiveGroup);
 
   let units = [];
   let baseUnit = (z.unit || 'pcs').toLowerCase();
-  let bulkUnit = 'carton';
+  let bulkUnit = getUnitSymbol(z.unit || 'pcs');
   let cartonPrice = retailPrice;
   let cartonCostPrice = costPrice;
+  const groupConversions = matchedGroup?.unit_conversions || z.unit_conversions || [];
 
   if (parsed && parsed.ratio > 1) {
     baseUnit = parsed.base.toLowerCase();
@@ -417,7 +484,8 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
     const ratio = parsed.ratio;
     const baseSym = getUnitSymbol(parsed.base);
     const bulkSym = getUnitSymbol(parsed.bulk);
-    const convId = matchedGroup?.unit_conversions?.[0]?.unit_conversion_id || '';
+    const matchedConv = groupConversions.find(c => getUnitSymbol(c.target_unit || c.target_unit_name) === bulkSym);
+    const convId = matchedConv?.unit_conversion_id || '';
 
     cartonPrice = Number(z.cf_carton_price || z.carton_price) || (retailPrice * ratio);
     cartonCostPrice = costPrice * ratio;
@@ -448,11 +516,13 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
     const conv = matchedGroup.unit_conversions[0];
     const ratio = Number(conv.conversion_rate) || 1;
     baseUnit = (matchedGroup.base_unit_name || z.unit || 'pcs').toLowerCase();
-    bulkUnit = (conv.target_unit_name || 'carton').toLowerCase();
+    bulkUnit = (conv.target_unit_name || conv.target_unit || baseUnit).toLowerCase();
     const baseSym = getUnitSymbol(baseUnit);
     const bulkSym = getUnitSymbol(bulkUnit);
     cartonPrice = Number(z.cf_carton_price || z.carton_price) || (retailPrice * ratio);
     cartonCostPrice = costPrice * ratio;
+    const bulkTargetSym = getUnitSymbol(conv.target_unit || conv.target_unit_name || bulkUnit);
+    const convId = (bulkTargetSym === bulkSym) ? (conv.unit_conversion_id || '') : '';
 
     units = [
       {
@@ -471,7 +541,7 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
         price: cartonPrice,
         is_base: false,
         conversion_ratio: ratio,
-        unit_conversion_id: conv.unit_conversion_id || '',
+        unit_conversion_id: convId,
         unit_symbol: bulkSym,
         cost: cartonCostPrice
       }
@@ -499,9 +569,12 @@ function buildCatalogItemFromZoho(z, unitGroupsMap) {
     base_unit: baseUnit,
     bulk_unit: bulkUnit,
     unit_group: unitGroup,
+    unit_group_id: z.unit_group_id ? String(z.unit_group_id) : '',
+    zoho_unit: getUnitSymbol(z.unit || baseUnit),
     retail_price: retailPrice,
     carton_price: cartonPrice,
     stock,
+    stock_on_hand: stock,
     upc,
     sku,
     units,
@@ -587,14 +660,28 @@ async function pullCloudDataFromZoho() {
 
     // 2. Load Unit Groups Cache for new item conversions
     const unitGroupsMap = new Map();
+    let unitGroups = [];
     if (fs.existsSync(UNIT_GROUPS_PATH)) {
       try {
-        const ugs = safeReadJson(UNIT_GROUPS_PATH, []);
-        for (const g of ugs) {
-          if (g.unit_group_id) unitGroupsMap.set(String(g.unit_group_id), g);
-          if (g.unit_group_name) unitGroupsMap.set(g.unit_group_name.toLowerCase().trim(), g);
-        }
+        unitGroups = safeReadJson(UNIT_GROUPS_PATH, []);
       } catch (e) { }
+    }
+    try {
+      const ugRes = await frame.evaluate(async ({ url, h }) => {
+        const r = await fetch(url, { headers: h });
+        return await r.json();
+      }, { url: `/posapi/api/v1/unitgroups?organization_id=${invOrgId}&per_page=200`, h: headers });
+      const liveGroups = ugRes?.unitgroups || ugRes?.unit_groups || ugRes?.unitGroups;
+      if (ugRes && ugRes.code === 0 && Array.isArray(liveGroups) && liveGroups.length) {
+        unitGroups = liveGroups;
+        fs.writeFileSync(UNIT_GROUPS_PATH, JSON.stringify(unitGroups, null, 2), 'utf8');
+      }
+    } catch (e) {
+      writeSyncLog('WARN', `Could not refresh Zoho unit groups: ${e.message}`);
+    }
+    for (const g of unitGroups) {
+      if (g.unit_group_id) unitGroupsMap.set(String(g.unit_group_id), g);
+      if (g.unit_group_name) unitGroupsMap.set(g.unit_group_name.toLowerCase().trim(), g);
     }
 
     // 3. Pull Items & Live Inventory
@@ -617,6 +704,40 @@ async function pullCloudDataFromZoho() {
       }
     }
 
+    // 3b. Pull location-specific stock balances so each store sees ONLY its own shelf stock
+    const locationStockMap = new Map();
+    if (STORE_CONFIG.zoho_location_id) {
+      let sumPage = 1;
+      let hasMoreSummary = true;
+      while (hasMoreSummary && sumPage <= 15) {
+        try {
+          const sRes = await frame.evaluate(async ({ url, h }) => {
+            const r = await fetch(url, { headers: h });
+            return await r.json();
+          }, {
+            url: `/posapi/api/v1/reports/inventorysummary?organization_id=${invOrgId}&location_id=${encodeURIComponent(STORE_CONFIG.zoho_location_id)}&page=${sumPage}&per_page=200`,
+            h: headers
+          });
+          const rows = sRes?.inventory?.[0]?.item_details;
+          if (sRes && sRes.code === 0 && Array.isArray(rows) && rows.length > 0) {
+            for (const row of rows) {
+              if (row.item_id !== undefined && row.quantity_available !== undefined && row.quantity_available !== null) {
+                locationStockMap.set(String(row.item_id), Number(row.quantity_available));
+              }
+            }
+            hasMoreSummary = Boolean(sRes.page_context?.has_more_page);
+            sumPage++;
+          } else {
+            break;
+          }
+        } catch (sumErr) {
+          console.warn('[Pull] Location stock summary fetch error:', sumErr.message);
+          break;
+        }
+      }
+      console.log(`[Pull] Loaded location stock for ${STORE_CONFIG.zoho_location_name} (${STORE_CONFIG.zoho_location_id}): ${locationStockMap.size} item(s).`);
+    }
+
     // Build map of existing catalog items
     let catalog = [];
     if (fs.existsSync(CATALOG_PATH)) {
@@ -626,23 +747,28 @@ async function pullCloudDataFromZoho() {
 
     let updatedStockCount = 0;
     let newItemsAdded = 0;
+    const refreshedStockIds = new Set();
+    const missingBranchStock = [];
 
     for (const z of allZohoItems) {
       const itemId = String(z.item_id);
+      // For a configured branch, never fall back to the item's general figure: it can include other branches.
+      const branchStock = STORE_CONFIG.zoho_location_id
+        ? (locationStockMap.has(itemId) ? locationStockMap.get(itemId) : null)
+        : parseZohoStock(z);
+      if (branchStock === null) missingBranchStock.push(itemId);
       if (catalogMap.has(itemId)) {
         const it = catalogMap.get(itemId);
 
-        // Update live stock
-        const newStock = z.stock_on_hand !== undefined && z.stock_on_hand !== null
-          ? Number(z.stock_on_hand)
-          : (z.available_stock !== undefined && z.available_stock !== null ? Number(z.available_stock) : null);
-
-        if (newStock !== null && !isNaN(newStock)) {
-          it.stock = newStock;
+        // Replace local stock with this store's base-unit balance in Zoho. Do not add, and do not multiply by carton size.
+        // With no branch figure, keep the till's own running balance.
+        if (branchStock !== null) {
+          replaceStockFromZoho(it, branchStock);
+          refreshedStockIds.add(itemId);
           updatedStockCount++;
         }
 
-        // Update retail rate if Zoho changed it
+        // Zoho owns the piece / single-unit selling price.
         if (z.rate !== undefined && z.rate !== null && Number(z.rate) > 0) {
           it.retail_price = Math.round(Number(z.rate));
           const baseU = it.units?.find(u => u.is_base);
@@ -654,21 +780,42 @@ async function pullCloudDataFromZoho() {
           it.cost_price = Number(z.purchase_rate);
           const baseU = it.units?.find(u => u.is_base);
           if (baseU) baseU.cost = it.cost_price;
-          const bulkU = it.units?.find(u => !u.is_base);
-          if (bulkU && bulkU.conversion_ratio) bulkU.cost = Math.round(it.cost_price * bulkU.conversion_ratio * 100) / 100;
+          for (const bulkU of (it.units || []).filter(u => !u.is_base)) {
+            if (bulkU && bulkU.conversion_ratio) bulkU.cost = Math.round(it.cost_price * bulkU.conversion_ratio * 100) / 100;
+          }
         }
 
         // Update UPC barcode & SKU
         if (z.upc && (!it.upc || it.upc !== z.upc)) it.upc = String(z.upc).trim();
         if (z.sku && (!it.sku || it.sku !== z.sku)) it.sku = String(z.sku).trim();
+        if (z.unit) it.zoho_unit = getUnitSymbol(z.unit);
+        if (z.unit_group_id) it.unit_group_id = String(z.unit_group_id);
+        if (z.unit_group_name) it.unit_group = z.unit_group_name;
+        if (Array.isArray(z.unit_conversions)) it.zoho_unit_conversions = z.unit_conversions;
+        applyMatchingConversionIds(it, itemConversions(it, unitGroups, z));
       } else if (z.status === 'active') {
         // Discovered NEW ITEM created in Zoho!
-        const newItem = buildCatalogItemFromZoho(z, unitGroupsMap);
+        const openingStock = branchStock !== null ? branchStock : 0;
+        const zScoped = { ...z, stock_on_hand: openingStock, available_stock: openingStock };
+        const newItem = buildCatalogItemFromZoho(zScoped, unitGroupsMap);
         catalog.push(newItem);
         catalogMap.set(itemId, newItem);
         newItemsAdded++;
       }
     }
+
+    if (missingBranchStock.length > 0) {
+      writeSyncLog('WARN', `${missingBranchStock.length} item(s) had no ${STORE_CONFIG.zoho_location_name} stock figure in Zoho. Local stock kept for existing items, 0 for new ones.`);
+    }
+
+    // Re-read the live catalog so a sale made during this pull is not overwritten,
+    // then replace stock with Zoho and keep unsynced local sales deducted.
+    const liveCatalog = fs.existsSync(CATALOG_PATH) ? safeReadJson(CATALOG_PATH, catalog) : catalog;
+    catalog = mergePulledCatalog(liveCatalog, catalog);
+    const pendingSales = fs.existsSync(QUEUE_PATH)
+      ? safeReadJson(QUEUE_PATH, []).filter(s => s.status === 'PENDING_SYNC')
+      : [];
+    applyPendingReservations(catalog, pendingSales, refreshedStockIds);
 
     // Atomically write updated catalog
     const tmpCat = `${CATALOG_PATH}.tmp`;
@@ -725,23 +872,28 @@ async function executePullSync(reason = 'scheduled') {
 
   syncState.isSyncing = true;
   try {
-    const res = await pullCloudDataFromZoho();
-
-    // Check if there are queued offline sales that need pushing
+    // Push first so Zoho already includes local sales before stock is pulled back.
     try {
       if (fs.existsSync(QUEUE_PATH)) {
         const queue = safeReadJson(QUEUE_PATH, []);
         const pending = queue.filter(q => q.status === 'PENDING_SYNC');
         if (pending.length > 0) {
-          writeSyncLog('INFO', `Auto-Push: Found ${pending.length} pending offline sales. Pushing to Zoho Books...`);
+          writeSyncLog('INFO', `Auto-Push: Found ${pending.length} pending offline sales. Pushing to Zoho Books before inventory pull...`);
           const pushRes = await syncOfflineSalesToZoho();
-          writeSyncLog('SUCCESS', `Auto-Push: ${pushRes.message}`);
+          writeSyncLog(pushRes.failed_count ? 'WARN' : 'SUCCESS', `Auto-Push: ${pushRes.message}`);
         }
       }
     } catch (pushErr) {
       writeSyncLog('WARN', `Auto-Push warning: ${pushErr.message}`);
     }
 
+    try {
+      await autoRepairSales();
+    } catch (repairErr) {
+      writeSyncLog('WARN', `Draft and payment check failed: ${repairErr.message}`);
+    }
+
+    const res = await pullCloudDataFromZoho();
     return res;
   } catch (err) {
     writeSyncLog('ERROR', `Pull sync failed: ${err.message}`);
@@ -782,12 +934,76 @@ function startSyncScheduler() {
   }, 10 * 1000);
 }
 
+// Zoho calls run inside the signed-in Zoho page.
+function zohoApi({ frame, headers, invOrgId }) {
+  return (method, endpoint, body) => frame.evaluate(async ({ url, m, h, b }) => {
+    const r = await fetch(url, { method: m, headers: h, ...(b ? { body: JSON.stringify(b) } : {}) });
+    return await r.json();
+  }, {
+    url: `/posapi/api/v1/${endpoint}${endpoint.includes('?') ? '&' : '?'}organization_id=${invOrgId}`,
+    m: method,
+    h: headers,
+    b: body || null
+  });
+}
+
+// Finish synced sales whose Zoho invoice is still a draft or is missing a payment the till received.
+// `sales` previews another till's file. It is never applied: that till must record its own repairs.
+async function repairSalesInZoho({ dryRun = false, since = '', sales = null } = {}) {
+  if (sales && !dryRun) throw new Error("Another till's sales can only be previewed");
+  const session = await createZohoSession();
+  try {
+    return await repairSyncedSales(sales || safeReadJson(QUEUE_PATH, []), {
+      api: zohoApi(session),
+      save: (sale, patch) => {
+        Object.assign(sale, patch);
+        updateQueuedSale(sale.id, patch);
+      },
+      catalog: safeReadJson(CATALOG_PATH, []),
+      unitGroups: safeReadJson(UNIT_GROUPS_PATH, []),
+      storeConfig: STORE_CONFIG,
+      log: msg => console.log(`  ${msg}`),
+      warn: msg => writeSyncLog('WARN', msg)
+    }, { dryRun, since });
+  } finally {
+    await closeZohoSession(session);
+  }
+}
+
+// Ask Zoho what each of the day's credit sales still owes, and remember the answer.
+async function checkDailyDr(date) {
+  const session = await createZohoSession();
+  try {
+    const check = await checkDayInZoho(safeReadJson(QUEUE_PATH, []), date, { api: zohoApi(session) });
+    const checks = safeReadJson(DR_CHECKS_PATH, {}) || {};
+    checks[date] = check;
+    const keep = Object.keys(checks).sort().slice(-90);
+    writeJsonAtomic(DR_CHECKS_PATH, Object.fromEntries(keep.map(d => [d, checks[d]])));
+    return check;
+  } finally {
+    await closeZohoSession(session);
+  }
+}
+
+// Hourly, and only for the last 7 days. Older sales are repaired with scripts/repair_synced_sales.js after a preview.
+const REPAIR_EVERY_MS = 60 * 60 * 1000;
+const REPAIR_DAYS = 7;
+let lastRepairAt = 0;
+
+async function autoRepairSales() {
+  const since = new Date(Date.now() - REPAIR_DAYS * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const recent = safeReadJson(QUEUE_PATH, []).some(s => s.status === 'SYNCED' && s.zoho_invoice_id && String(s.date || '') >= since);
+  if (!recent || Date.now() - lastRepairAt < REPAIR_EVERY_MS) return;
+  lastRepairAt = Date.now();
+  const r = await repairSalesInZoho({ since });
+  r.repaired.forEach(e => writeSyncLog('SUCCESS', `Repaired ${e.receipt} (${e.invoice}): was ${e.was}, ₦${e.owing.toLocaleString()} owing`));
+  r.review.forEach(e => writeSyncLog('WARN', `${e.receipt} (${e.invoice}) needs checking in Zoho: ${e.reason}`));
+}
+
 // Background sync function: Push offline sales to Zoho (all pending or single targeted sale)
 async function syncOfflineSalesToZoho(targetSaleId = null) {
-  const queue = safeReadJson(QUEUE_PATH, []);
-  const pending = targetSaleId
-    ? queue.filter(q => q.id === targetSaleId || q.order_id === targetSaleId || q.receipt_number === targetSaleId)
-    : queue.filter(q => q.status === 'PENDING_SYNC');
+  const isTarget = q => !targetSaleId || q.id === targetSaleId || q.order_id === targetSaleId || q.receipt_number === targetSaleId;
+  const pending = safeReadJson(QUEUE_PATH, []).filter(q => q.status === 'PENDING_SYNC' && isTarget(q));
 
   if (pending.length === 0) {
     return { count: 0, message: targetSaleId ? 'Target sale not found or already synced.' : 'All offline sales are already synced with Zoho!' };
@@ -798,268 +1014,131 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
   let session = null;
   try {
     session = await createZohoSession();
-    const { context, page, frame, headers, invOrgId } = session;
-    const paymentModeMap = {
-      'Cash': { mode: 'Cash', accountId: '1560234000000000361' }, // Petty Cash
-      'Moniepoint POS': { mode: 'POS', accountId: '1560234000000114266' }, // Moniepoint
-      'Moniepoint': { mode: 'POS', accountId: '1560234000000114266' },
-      'First Bank Transfer': { mode: 'Bank Transfer', accountId: '1560234000000192002' }, // First Bank
-      'First Bank': { mode: 'Bank Transfer', accountId: '1560234000000192002' },
-      'Card': { mode: 'Card', accountId: '1560234000000114266' },
-      'POS': { mode: 'POS', accountId: '1560234000000114266' },
-      'Bank Transfer': { mode: 'Bank Transfer', accountId: '1560234000000192002' },
-      'Transfer': { mode: 'Bank Transfer', accountId: '1560234000000192002' }
-    };
+    const { page } = session;
+    const api = zohoApi(session);
 
     let syncedCount = 0;
+    const failures = [];
 
     for (const sale of pending) {
+      const save = patch => {
+        Object.assign(sale, patch);
+        updateQueuedSale(sale.id, patch);
+      };
       try {
         console.log(`Syncing receipt ${sale.receipt_number} to Zoho...`);
-        sale.sync_attempts = (sale.sync_attempts || 0) + 1;
+        save({ sync_attempts: (sale.sync_attempts || 0) + 1 });
 
-        // Resolve customer_id: if local temporary ID (loc_cust_...) or invalid, search or create in Zoho
-        let targetCustomerId = sale.customer_id;
-        // Fix legacy walk-in ID 1560234000000102202 which was mistakenly mapped to 'kay bee' in Zoho
-        if (targetCustomerId === '1560234000000102202' && (!sale.customer_name || /walk\s*[-]?\s*in/i.test(sale.customer_name))) {
-          targetCustomerId = '1560234000000095179';
-          sale.customer_id = '1560234000000095179';
-        }
+        const { invoice, paymentIds } = await pushSaleToZoho(sale, {
+          api,
+          save,
+          catalog: safeReadJson(CATALOG_PATH, []),
+          unitGroups: safeReadJson(UNIT_GROUPS_PATH, []),
+          storeConfig: STORE_CONFIG,
+          log: msg => console.log(`  ${msg}`),
+          warn: msg => writeSyncLog('WARN', msg)
+        });
 
-        if (!targetCustomerId || String(targetCustomerId).startsWith('loc_cust_')) {
-          let resolvedId = null;
-          const custName = sale.customer_name || 'Customer';
-          if (!/walk\s*[-]?\s*in/i.test(custName)) {
-            try {
-              // 1. Check if contact exists in Zoho by name
-              const searchRes = await frame.evaluate(async ({ url, h }) => {
-                const r = await fetch(url, { headers: h });
-                return await r.json();
-              }, { url: `/posapi/api/v1/contacts?organization_id=${invOrgId}&contact_name=${encodeURIComponent(custName)}`, h: headers });
-
-              if (searchRes.code === 0 && Array.isArray(searchRes.contacts) && searchRes.contacts.length > 0) {
-                const matched = searchRes.contacts.find(c => c.contact_name && c.contact_name.toLowerCase() === custName.toLowerCase()) || searchRes.contacts[0];
-                resolvedId = matched.contact_id;
-                console.log(`  -> Found existing Zoho customer for "${custName}": ${resolvedId}`);
-              } else {
-                // 2. Create customer in Zoho
-                const createRes = await frame.evaluate(async ({ url, h, b }) => {
-                  const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
-                  return await r.json();
-                }, {
-                  url: `/posapi/api/v1/contacts?organization_id=${invOrgId}`,
-                  h: headers,
-                  b: { contact_name: custName, customer_name: custName }
-                });
-
-                if (createRes.code === 0 && createRes.contact) {
-                  resolvedId = createRes.contact.contact_id;
-                  console.log(`  -> Created new Zoho customer for "${custName}": ${resolvedId}`);
-                }
-              }
-            } catch (errCust) {
-              console.warn(`  ⚠️ Could not resolve customer in Zoho: ${errCust.message}`);
-            }
-          }
-
-          // Use resolved ID or fallback to standard Walk In Customer
-          targetCustomerId = resolvedId || '1560234000000095179';
-          sale.customer_id = targetCustomerId;
-        }
-
-        const catalog = safeReadJson(CATALOG_PATH, []);
-
-        const invPayload = {
-          customer_id: targetCustomerId,
-          date: sale.date,
-          due_date: sale.date,
-          reference_number: sale.receipt_number,
-          salesperson_name: sale.tilled_by || sale.salesperson || '',
-          notes: (sale.customer_name && !/walk\s*[-]?\s*in/i.test(sale.customer_name) && targetCustomerId === '1560234000000095179')
-            ? `Customer: ${sale.customer_name} | Tilled By: ${sale.tilled_by || sale.salesperson || ''}`
-            : (sale.tilled_by ? `Tilled By: ${sale.tilled_by}` : ''),
-          line_items: sale.line_items.map(l => {
-            const item = catalog.find(i => String(i.id) === String(l.item_id));
-            const billedQty = parseFloat(l.quantity) || 1;
-            const billedRate = parseFloat(l.rate) || 0;
-            const billedTotal = Math.round((billedQty * billedRate) * 100) / 100;
-
-            let chosenUnit = l.unit;
-            let chosenQty = billedQty;
-            let chosenRate = billedRate;
-            let chosenConversionId = l.unit_conversion_id;
-
-            if (item) {
-              const baseUnit = (item.units || []).find(u => u.is_base) || item.units?.[0];
-              const bulkUnit = (item.units || []).find(u => !u.is_base) || item.units?.[item.units.length - 1];
-              const bulkRatio = bulkUnit ? (bulkUnit.conversion_ratio > 1 ? bulkUnit.conversion_ratio : (bulkUnit.units_per_bulk || (bulkUnit.conversion_ratio > 0 && bulkUnit.conversion_ratio < 1 ? Math.round(1 / bulkUnit.conversion_ratio) : 1))) : 1;
-
-              const isFractional = billedQty % 1 !== 0;
-              const isBulkUnit = l.unit && bulkUnit && (l.unit.toLowerCase() === (bulkUnit.unit_symbol || '').toLowerCase() || l.unit.toLowerCase() === (bulkUnit.name || '').toLowerCase());
-
-              // Handle fractional sales (e.g. 0.5 carton) or bulk sales without conversion ID:
-              // Convert directly to whole base units (e.g. 12 pcs) to guarantee Zoho Books never rejects with "Invalid unit conversion"
-              if (isFractional || (isBulkUnit && !chosenConversionId)) {
-                const mult = isBulkUnit ? bulkRatio : 1;
-                const convertedQty = Math.round(billedQty * mult);
-                if (convertedQty > 0 && baseUnit) {
-                  chosenUnit = baseUnit.unit_symbol || baseUnit.name;
-                  chosenQty = convertedQty;
-                  chosenRate = Math.round((billedTotal / convertedQty) * 100) / 100;
-                  chosenConversionId = undefined;
-                }
-              }
-            }
-
-            const itemLine = {
-              item_id: l.item_id,
-              name: l.name,
-              quantity: chosenQty,
-              rate: chosenRate
-            };
-            // Only attach unit and unit_conversion_id when a valid conversion ID exists.
-            // For standard/base units, omitting 'unit' allows Zoho Books to default to the item's
-            // native unit in Zoho, completely eliminating Error 2804 "Invalid unit conversion".
-            if (chosenConversionId) {
-              itemLine.unit_conversion_id = chosenConversionId;
-              if (chosenUnit) {
-                itemLine.unit = chosenUnit;
-              }
-            }
-            return itemLine;
-          })
-        };
-
-        // 1. Idempotency Check: Verify if invoice already exists in Zoho by receipt reference number
-        const checkRes = await frame.evaluate(async ({ url, h }) => {
-          const r = await fetch(url, { headers: h });
-          return await r.json();
-        }, { url: `/posapi/api/v1/invoices?organization_id=${invOrgId}&reference_number=${encodeURIComponent(sale.receipt_number)}`, h: headers });
-
-        let inv = (checkRes.code === 0 && Array.isArray(checkRes.invoices) && checkRes.invoices.length > 0)
-          ? checkRes.invoices[0]
-          : null;
-
-        if (!inv) {
-          // Create Invoice if not already in Zoho
-          let invRes = await frame.evaluate(async ({ url, h, b }) => {
-            const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
-            return await r.json();
-          }, { url: `/posapi/api/v1/invoices?organization_id=${invOrgId}`, h: headers, b: invPayload });
-
-          // Self-healing fallback: If Zoho rejects due to Error 2804 "Invalid unit conversion",
-          // sanitize all line items by stripping custom unit conversions and retry immediately.
-          if (invRes.code !== 0 && (invRes.code === 2804 || /unit conversion/i.test(invRes.message || ''))) {
-            console.log(`  ⚠️ Unit conversion rejected for ${sale.receipt_number} (${invRes.message}). Retrying with sanitized native units...`);
-            const fallbackPayload = {
-              ...invPayload,
-              line_items: invPayload.line_items.map(li => ({
-                item_id: li.item_id,
-                name: li.name,
-                quantity: li.quantity,
-                rate: li.rate
-              }))
-            };
-            const retryRes = await frame.evaluate(async ({ url, h, b }) => {
-              const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
-              return await r.json();
-            }, { url: `/posapi/api/v1/invoices?organization_id=${invOrgId}`, h: headers, b: fallbackPayload });
-
-            if (retryRes.code === 0 && retryRes.invoice) {
-              invRes = retryRes;
-              console.log(`  ✓ Fallback sync succeeded for ${sale.receipt_number}!`);
-            }
-          }
-
-          if (invRes.code === 0 && invRes.invoice) {
-            inv = invRes.invoice;
-            console.log(`  -> Created Zoho Invoice: ${inv.invoice_number}`);
-          } else {
-            console.log(`  ❌ Failed to sync ${sale.receipt_number}:`, invRes.message);
-            sale.last_sync_error = invRes.message || 'Zoho rejected invoice';
-            fs.writeFileSync(QUEUE_PATH, JSON.stringify(queue, null, 2), 'utf8');
-            continue;
-          }
-        } else {
-          console.log(`  ℹ️ Found existing Zoho Invoice ${inv.invoice_number} for receipt ${sale.receipt_number} (preventing duplicate)`);
-        }
-
-        // 2. Mark Sent (if still in draft)
-        if (inv.status === 'draft') {
-          await frame.evaluate(async ({ url, h }) => {
-            await fetch(url, { method: 'POST', headers: h, body: JSON.stringify({}) });
-          }, { url: `/posapi/api/v1/invoices/${inv.invoice_id}/status/sent?organization_id=${invOrgId}`, h: headers });
-        }
-
-        // 3. Record Payment(s) (supports single or multi-account split payments)
-        const isCreditSale = sale.is_credit ||
-          (sale.payment_mode || '').toLowerCase().includes('credit') ||
-          (sale.payment_mode || '').toLowerCase().includes('account') ||
-          (sale.amount_paid === 0 && (!sale.payments || sale.payments.length === 0 || sale.payments[0]?.mode?.includes('Credit') || sale.payments[0]?.mode?.includes('Account')));
-
-        const recordedPaymentIds = [];
-
-        if (isCreditSale) {
-          console.log(`  📝 Credit Sale: Invoice ${inv.invoice_number} sent & left unpaid in Zoho (Customer owing balance officially increased by ₦${Number(inv.total).toLocaleString()}).`);
-        } else {
-          const paymentList = (Array.isArray(sale.payments) && sale.payments.length > 0)
-            ? sale.payments
-            : [{ mode: sale.payment_mode || 'Cash', amount: inv.total }];
-
-          for (let i = 0; i < paymentList.length; i++) {
-            const split = paymentList[i];
-            const splitAmt = Math.round(Number(split.amount));
-            if (!splitAmt || splitAmt <= 0) continue;
-
-            const payCfg = paymentModeMap[split.mode] ||
-              (split.mode?.includes('POS') || split.mode?.includes('Moniepoint') ? paymentModeMap['Moniepoint POS'] :
-                split.mode?.includes('Transfer') || split.mode?.includes('First') ? paymentModeMap['First Bank Transfer'] :
-                  paymentModeMap['Cash']);
-
-            const payPayload = {
-              customer_id: inv.customer_id,
-              payment_mode: payCfg.mode,
-              amount: splitAmt,
-              date: sale.date,
-              account_id: payCfg.accountId,
-              reference_number: paymentList.length > 1 ? `${sale.receipt_number}-${i + 1}` : sale.receipt_number,
-              invoices: [{ invoice_id: inv.invoice_id, amount_applied: splitAmt }]
-            };
-
-            const payRes = await frame.evaluate(async ({ url, h, b }) => {
-              const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
-              return await r.json();
-            }, { url: `/posapi/api/v1/customerpayments?organization_id=${invOrgId}`, h: headers, b: payPayload });
-
-            if (payRes.code === 0 && payRes.payment) {
-              recordedPaymentIds.push(payRes.payment.payment_id);
-              console.log(`    💳 Payment logged: ₦${splitAmt.toLocaleString()} -> ${payCfg.mode} (${payCfg.accountId})`);
-            } else {
-              console.log(`    ⚠️ Warning recording payment (${split.mode}):`, payRes.message);
-            }
-          }
-        }
-
-        sale.status = 'SYNCED';
-        sale.zoho_invoice_id = inv.invoice_id;
-        sale.zoho_invoice_number = inv.invoice_number;
-        sale.zoho_payment_id = recordedPaymentIds.join(',');
-        sale.synced_at = new Date().toISOString();
-        delete sale.last_sync_error;
-        fs.writeFileSync(QUEUE_PATH, JSON.stringify(queue, null, 2), 'utf8');
+        save({
+          status: 'SYNCED',
+          zoho_payment_id: paymentIds.join(','),
+          synced_at: new Date().toISOString(),
+          last_sync_error: undefined // dropped by JSON.stringify
+        });
         syncedCount++;
-        console.log(`  ✅ Successfully Synced ${sale.receipt_number} (Invoice #${inv.invoice_number} | Paid ${recordedPaymentIds.length} payment(s))`);
+        console.log(`  ✅ Successfully Synced ${sale.receipt_number} (Invoice #${invoice.invoice_number} | ${paymentIds.length} payment(s))`);
       } catch (e) {
-        console.log(`  ❌ Error syncing ${sale.receipt_number}:`, e.message);
-        sale.last_sync_error = e.message;
-        fs.writeFileSync(QUEUE_PATH, JSON.stringify(queue, null, 2), 'utf8');
+        failures.push(sale.receipt_number);
+        writeSyncLog('ERROR', `Sale ${sale.receipt_number} not synced, will retry: ${e.message}`);
+        try { save({ last_sync_error: e.message }); } catch (saveErr) { writeSyncLog('ERROR', saveErr.message); }
       }
       await page.waitForTimeout(500);
     }
 
-    return { count: syncedCount, message: `Successfully synced ${syncedCount} of ${pending.length} pending sale(s) to Zoho!` };
+    const failNote = failures.length ? ` ${failures.length} failed and will be retried: ${failures.join(', ')}.` : '';
+    return {
+      count: syncedCount,
+      failed_count: failures.length,
+      message: `Successfully synced ${syncedCount} of ${pending.length} pending sale(s) to Zoho!${failNote}`
+    };
   } finally {
     await closeZohoSession(session);
+  }
+}
+
+// Module scope on purpose. This used to live inside the request handler, so the
+// startup call and the 60s interval in startServer() could not see it.
+function checkAndAutoCloseShifts() {
+  try {
+    const activeShifts = safeReadJson(ACTIVE_SHIFTS_PATH, {});
+    if (!activeShifts || typeof activeShifts !== 'object') return;
+    const now = new Date();
+    const todayStr = now.toISOString().split('T')[0];
+    const isPast11PM = now.getHours() >= 23;
+    let modified = false;
+
+    for (const [term, shift] of Object.entries(activeShifts)) {
+      if (!shift || !shift.opened_at) continue;
+      const shiftDate = shift.opened_at.split('T')[0];
+      const isPreviousDay = shiftDate < todayStr;
+
+      // Auto close if shift belongs to a previous calendar day, OR if today past 11:00 PM
+      if (isPreviousDay || (isPast11PM && shiftDate === todayStr)) {
+        console.log(`[Auto Shift Close] Auto-finalizing shift for ${term} (Opened: ${shift.opened_at}, PreviousDay: ${isPreviousDay}, Past11PM: ${isPast11PM})`);
+        const queue = safeReadJson(QUEUE_PATH, []);
+        const shiftStart = new Date(shift.opened_at);
+        const shiftSales = queue.filter(s => {
+          const saleDate = new Date(s.created_at || s.date);
+          return saleDate >= shiftStart && (!s.terminal_id || s.terminal_id === term);
+        });
+
+        let cashTotal = 0, cardTotal = 0, transferTotal = 0, creditTotal = 0, grossRev = 0;
+        for (const s of shiftSales) {
+          grossRev += (parseFloat(s.total) || 0);
+          const mode = (s.payment_mode || 'CASH').toLowerCase();
+          if (mode === 'cash') cashTotal += (parseFloat(s.total) || 0);
+          else if (mode.includes('moniepoint') || mode.includes('card') || mode.includes('pos')) cardTotal += (parseFloat(s.total) || 0);
+          else if (mode.includes('transfer') || mode.includes('bank')) transferTotal += (parseFloat(s.total) || 0);
+          else if (mode.includes('credit') || mode.includes('account')) creditTotal += (parseFloat(s.total) || 0);
+        }
+
+        const openingFloat = parseFloat(shift.opening_float) || 0;
+        const expectedCash = openingFloat + cashTotal;
+        const report = {
+          report_id: `Z-AUTO-${Date.now().toString(36).toUpperCase()}`,
+          shift_id: shift.shift_id,
+          terminal_id: term,
+          cashier_id: shift.cashier_id || 'system',
+          cashier_name: shift.cashier_name || 'System Auto-Close',
+          opened_at: shift.opened_at_local || shift.opened_at,
+          closed_at: formatLocalTime(),
+          opening_float: openingFloat,
+          total_sales: shiftSales.length,
+          gross_revenue: grossRev,
+          cash_total: cashTotal,
+          card_total: cardTotal,
+          transfer_total: transferTotal,
+          credit_total: creditTotal,
+          expected_cash: expectedCash,
+          counted_cash: expectedCash,
+          variance: 0,
+          variance_status: isPreviousDay ? 'AUTO_CLOSED_NEXT_DAY_CATCHUP' : 'AUTO_CLOSED_AT_11PM'
+        };
+
+        const reports = safeReadJson(SHIFTS_PATH, []);
+        reports.push(report);
+        fs.writeFileSync(SHIFTS_PATH, JSON.stringify(reports, null, 2), 'utf8');
+
+        delete activeShifts[term];
+        modified = true;
+      }
+    }
+
+    if (modified) {
+      fs.writeFileSync(ACTIVE_SHIFTS_PATH, JSON.stringify(activeShifts, null, 2), 'utf8');
+    }
+  } catch (err) {
+    console.error('[checkAndAutoCloseShifts] Error:', err.message);
   }
 }
 
@@ -1070,14 +1149,20 @@ const server = http.createServer(async (req, res) => {
 
   // Static Assets
   if (req.method === 'GET' && (pathname === '/' || !pathname.startsWith('/api/'))) {
-    const filePath = pathname === '/' ? path.join(PUBLIC_DIR, 'index.html') : path.join(PUBLIC_DIR, pathname);
-    if (fs.existsSync(filePath)) {
+    const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    const publicRoot = path.resolve(PUBLIC_DIR);
+    const filePath = path.resolve(publicRoot, rel);
+    const insidePublic = filePath === publicRoot || filePath.startsWith(publicRoot + path.sep);
+    if (!insidePublic) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      return res.end('Forbidden');
+    }
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
       res.writeHead(200, { 'Content-Type': getMimeType(filePath) });
       return fs.createReadStream(filePath).pipe(res);
-    } else {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      return res.end('Not Found');
     }
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    return res.end('Not Found');
   }
 
   // API Routes
@@ -1282,6 +1367,12 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // 0. GET /api/store-config (Per-branch identity, receipt prefix, and Zoho location)
+  if (req.method === 'GET' && pathname === '/api/store-config') {
+    res.writeHead(200);
+    return res.end(JSON.stringify(publicStoreConfig(STORE_CONFIG)));
+  }
+
   // 1. GET /api/catalog
   if (req.method === 'GET' && pathname === '/api/catalog') {
     if (fs.existsSync(CATALOG_PATH)) {
@@ -1363,10 +1454,15 @@ const server = http.createServer(async (req, res) => {
               }
             });
             if (res.code === 0 && res.contact) {
-              newCust.id = res.contact.contact_id;
-              newCust.zoho_contact_id = res.contact.contact_id;
-              delete newCust.is_local_created;
-              fs.writeFileSync(CUSTOMERS_PATH, JSON.stringify(custs, null, 2), 'utf8');
+              // Re-read: debts may have been added while Zoho was replying.
+              const freshCusts = safeReadJson(CUSTOMERS_PATH, []);
+              const saved = freshCusts.find(c => c.id === newCust.id);
+              if (saved) {
+                saved.id = res.contact.contact_id;
+                saved.zoho_contact_id = res.contact.contact_id;
+                delete saved.is_local_created;
+                writeJsonAtomic(CUSTOMERS_PATH, freshCusts);
+              }
               writeSyncLog('SUCCESS', `Synced customer "${name}" to Zoho Books (Contact ID: ${res.contact.contact_id}).`);
             }
           } catch (e) {
@@ -1519,19 +1615,8 @@ const server = http.createServer(async (req, res) => {
         for (const line of (saleData.line_items || [])) {
           const item = catalog.find(i => String(i.id) === String(line.item_id));
           if (item) {
-            const bulkUnit = (item.units || []).find(u => !u.is_base) || item.units?.[item.units.length - 1];
-            const bulkRatio = bulkUnit ? (bulkUnit.conversion_ratio > 1 ? bulkUnit.conversion_ratio : (bulkUnit.units_per_bulk || (bulkUnit.conversion_ratio > 0 && bulkUnit.conversion_ratio < 1 ? Math.round(1 / bulkUnit.conversion_ratio) : 1))) : 1;
-            const currentStockBulk = parseFloat(item.stock) || 0;
-            const currentStockBase = Math.round((currentStockBulk * bulkRatio) * 100) / 100;
-
-            let sellRatio = 1;
-            if (line.unit) {
-              const soldUnit = (item.units || []).find(u => u.unit_symbol === line.unit || u.name === line.unit);
-              if (soldUnit) {
-                sellRatio = soldUnit.is_base ? 1 : (soldUnit.conversion_ratio > 1 ? soldUnit.conversion_ratio : (soldUnit.units_per_bulk || (soldUnit.conversion_ratio > 0 && soldUnit.conversion_ratio < 1 ? Math.round(1 / soldUnit.conversion_ratio) : 1)));
-              }
-            }
-            const requestedBase = Math.round((line.quantity * sellRatio) * 100) / 100;
+            const currentStockBase = Math.round((parseFloat(item.stock) || 0) * 100) / 100;
+            const requestedBase = soldBaseQuantity(item, line);
 
             if (currentStockBase <= 0) {
               res.writeHead(400);
@@ -1554,17 +1639,8 @@ const server = http.createServer(async (req, res) => {
         for (const line of (saleData.line_items || [])) {
           const item = catalog.find(i => String(i.id) === String(line.item_id));
           if (item) {
-            const bulkUnit = (item.units || []).find(u => !u.is_base) || item.units?.[item.units.length - 1];
-            const bulkRatio = bulkUnit ? (bulkUnit.conversion_ratio > 1 ? bulkUnit.conversion_ratio : (bulkUnit.units_per_bulk || (bulkUnit.conversion_ratio > 0 && bulkUnit.conversion_ratio < 1 ? Math.round(1 / bulkUnit.conversion_ratio) : 1))) : 1;
-            let sellRatio = 1;
-            if (line.unit) {
-              const soldUnit = (item.units || []).find(u => u.unit_symbol === line.unit || u.name === line.unit);
-              if (soldUnit) {
-                sellRatio = soldUnit.is_base ? 1 : (soldUnit.conversion_ratio > 1 ? soldUnit.conversion_ratio : (soldUnit.units_per_bulk || (soldUnit.conversion_ratio > 0 && soldUnit.conversion_ratio < 1 ? Math.round(1 / soldUnit.conversion_ratio) : 1)));
-              }
-            }
-            const soldBulk = (line.quantity * sellRatio) / bulkRatio;
-            item.stock = Math.max(0, Math.round(((parseFloat(item.stock) || 0) - soldBulk) * 100) / 100);
+            const soldBase = soldBaseQuantity(item, line);
+            item.stock = Math.max(0, Math.round(((parseFloat(item.stock) || 0) - soldBase) * 100) / 100);
           }
         }
         fs.writeFileSync(CATALOG_PATH, JSON.stringify(catalog, null, 2), 'utf8');
@@ -1668,7 +1744,7 @@ const server = http.createServer(async (req, res) => {
       }
       const syncResult = await syncOfflineSalesToZoho(id);
       res.writeHead(200);
-      return res.end(JSON.stringify({ success: true, ...syncResult }));
+      return res.end(JSON.stringify({ success: !syncResult.failed_count, ...syncResult }));
     } catch (err) {
       res.writeHead(500);
       return res.end(JSON.stringify({ success: false, message: err.message }));
@@ -1717,6 +1793,38 @@ const server = http.createServer(async (req, res) => {
       synced_count: queue.length - pending,
       sales: filtered.slice(-limit).reverse()
     }));
+  }
+
+  // 4b. Daily summary. GET reads the last Zoho check, POST /check asks Zoho again (read only).
+  if (pathname === '/api/daily-summary' || pathname === '/api/daily-summary/check') {
+    try {
+      const isCheck = pathname.endsWith('/check');
+      // POST only, so the PIN never appears in an address or a log.
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        return res.end(JSON.stringify({ success: false, message: 'Method not allowed' }));
+      }
+      const body = await parseJsonBody(req);
+      if (!findStaff(body, ['admin', 'finance'])) {
+        res.writeHead(403);
+        return res.end(JSON.stringify({ success: false, message: 'Only admin and finance can open the daily summary.' }));
+      }
+      const date = body.date;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ success: false, message: 'Choose a valid date.' }));
+      }
+      if (isCheck && isZohoSessionBusy) {
+        res.writeHead(409);
+        return res.end(JSON.stringify({ success: false, busy: true, message: 'The till is syncing with Zoho.' }));
+      }
+      const check = isCheck ? await checkDailyDr(date) : (safeReadJson(DR_CHECKS_PATH, {}) || {})[date];
+      res.writeHead(200);
+      return res.end(JSON.stringify({ success: true, summary: buildDailySummary(safeReadJson(QUEUE_PATH, []), date, check) }));
+    } catch (err) {
+      res.writeHead(500);
+      return res.end(JSON.stringify({ success: false, message: err.message }));
+    }
   }
 
   // 5. POST /api/sync (Push Offline Sales to Zoho)
@@ -1778,51 +1886,117 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // 6d. POST /api/catalog/update-price (Manager or Finance authorization required)
+  // 6c. POST /api/catalog/unit (Admin adds, changes or removes a unit Zoho does not have)
+  if (req.method === 'POST' && pathname === '/api/catalog/unit') {
+    const reply = (code, body) => { res.writeHead(code); return res.end(JSON.stringify(body)); };
+    try {
+      const body = await parseJsonBody(req);
+      const admin = findStaff(body, ['admin']);
+      if (!admin) return reply(403, { success: false, message: 'Only an admin can change units.' });
+
+      const catalog = safeReadJson(CATALOG_PATH, []);
+      const item = catalog.find(it => String(it.id) === String(body.item_id));
+      if (!item) return reply(404, { success: false, message: 'This item is not in the catalog.' });
+      const unitName = String(body.unit || '').toUpperCase();
+      try {
+        if (body.action === 'remove') removeLocalUnit(item, body.unit);
+        else saveLocalUnit(item, body, safeReadJson(QUEUE_PATH, []));
+      } catch (e) {
+        return reply(400, { success: false, message: e.message });
+      }
+      item.local_price_updated_at = new Date().toISOString();
+      item.local_price_updated_by = admin.name;
+      writeJsonAtomic(CATALOG_PATH, catalog);
+      return reply(200, { success: true, message: `${unitName} ${body.action === 'remove' ? 'removed from' : 'saved for'} ${item.name}`, item });
+    } catch (err) {
+      return reply(500, { success: false, message: err.message });
+    }
+  }
+
+  // 6d. POST /api/catalog/update-price (Admin local selling prices)
   if (req.method === 'POST' && pathname === '/api/catalog/update-price') {
     try {
       const body = await parseJsonBody(req);
-      const { item_id, retail_price, carton_price, user_role, manager_pin } = body;
-
-      if (user_role === 'cashier') {
-        const usersPath = path.join(DATA_DIR, 'pos_users.json');
-        const users = safeReadJson(usersPath, []);
-        const isMgr = users.find(u => u.pin === String(manager_pin).trim() && (u.role === 'admin' || u.role === 'finance' || u.role === 'manager'));
-        if (!isMgr) {
-          res.writeHead(403);
-          return res.end(JSON.stringify({ success: false, message: 'Unauthorized: Cashiers cannot modify product prices. Manager or Finance authorization required.' }));
-        }
+      const users = safeReadJson(path.join(DATA_DIR, 'pos_users.json'), []);
+      const admin = users.find(u =>
+        u.role === 'admin' &&
+        String(u.id) === String(body.user_id || '') &&
+        String(u.pin).trim() === String(body.pin || '').trim()
+      );
+      if (!admin) {
+        res.writeHead(403);
+        return res.end(JSON.stringify({ success: false, message: 'Only an admin can update local selling prices.' }));
       }
 
-      if (!item_id) {
+      const updates = Array.isArray(body.updates) && body.updates.length
+        ? body.updates
+        : (body.item_id ? [{ item_id: body.item_id, retail_price: body.retail_price, carton_price: body.carton_price }] : []);
+
+      if (!updates.length) {
         res.writeHead(400);
-        return res.end(JSON.stringify({ success: false, message: 'item_id is required' }));
+        return res.end(JSON.stringify({ success: false, message: 'No price updates were provided.' }));
       }
 
       const catalog = safeReadJson(CATALOG_PATH, []);
-      const item = catalog.find(it => it.id === item_id);
+      const updatedItems = [];
 
-      if (!item) {
-        res.writeHead(404);
-        return res.end(JSON.stringify({ success: false, message: 'Item not found in catalog' }));
-      }
+      for (const row of updates) {
+        const item = catalog.find(it => String(it.id) === String(row.item_id));
+        if (!item) {
+          res.writeHead(404);
+          return res.end(JSON.stringify({ success: false, message: `Item not found in catalog: ${row.item_id}` }));
+        }
 
-      if (retail_price !== undefined) {
-        item.retail_price = Math.round(parseFloat(retail_price) || 0);
-        const baseUnit = item.units.find(u => u.is_base);
-        if (baseUnit) baseUnit.price = item.retail_price;
-      }
+        if (row.retail_price !== undefined) {
+          const retail = Math.round(parseFloat(row.retail_price));
+          if (!Number.isFinite(retail) || retail <= 0) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ success: false, message: `Single unit price for ${item.name} must be greater than zero.` }));
+          }
+          item.retail_price = retail;
+          const baseUnit = (item.units || []).find(u => u.is_base);
+          if (baseUnit) baseUnit.price = retail;
+        }
 
-      if (carton_price !== undefined) {
-        item.carton_price = Math.round(parseFloat(carton_price) || 0);
-        const bulkUnit = item.units.find(u => !u.is_base);
-        if (bulkUnit) bulkUnit.price = item.carton_price;
+        if (row.unit_prices && typeof row.unit_prices === 'object') {
+          const bulkUnits = (item.units || []).filter(u => !u.is_base);
+          for (const bulkUnit of bulkUnits) {
+            const key = String(bulkUnit.unit_symbol || bulkUnit.name || '').toLowerCase();
+            if (row.unit_prices[key] === undefined) continue;
+            const p = Math.round(parseFloat(row.unit_prices[key]));
+            if (!Number.isFinite(p) || p < 0) {
+              res.writeHead(400);
+              return res.end(JSON.stringify({ success: false, message: `Price for ${item.name} (${key.toUpperCase()}) is invalid.` }));
+            }
+            bulkUnit.price = p;
+          }
+          if (bulkUnits.length) refreshBulkPrice(item);
+        } else if (row.carton_price !== undefined) {
+          const carton = Math.round(parseFloat(row.carton_price));
+          if (!Number.isFinite(carton) || carton < 0) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ success: false, message: `Bulk price for ${item.name} is invalid.` }));
+          }
+          item.carton_price = carton;
+          const bulkUnit = (item.units || []).find(u => !u.is_base);
+          if (bulkUnit) bulkUnit.price = carton;
+        }
+
+        item.local_price_updated_at = new Date().toISOString();
+        item.local_price_updated_by = admin.name;
+        updatedItems.push(item);
       }
 
       fs.writeFileSync(CATALOG_PATH, JSON.stringify(catalog, null, 2), 'utf8');
 
       res.writeHead(200);
-      return res.end(JSON.stringify({ success: true, message: `Updated prices for ${item.name}`, item }));
+      return res.end(JSON.stringify({
+        success: true,
+        message: updatedItems.length === 1
+          ? `Updated local prices for ${updatedItems[0].name}`
+          : `Updated local prices for ${updatedItems.length} products`,
+        items: updatedItems
+      }));
     } catch (err) {
       res.writeHead(500);
       return res.end(JSON.stringify({ success: false, message: err.message }));
@@ -1890,7 +2064,11 @@ const server = http.createServer(async (req, res) => {
       const buffer = hardwarePrinter.formatEscPosReceipt(sale, {
         paper: body.paper || '80',
         copies: parseInt(body.copies, 10) || 2,
-        kickDrawer: kickDrawer
+        kickDrawer: kickDrawer,
+        storeName: STORE_CONFIG.store_name,
+        storeBranch: STORE_CONFIG.branch_label,
+        storeAddress: STORE_CONFIG.address,
+        storePhones: STORE_CONFIG.phones || String(body.phones || '').trim()
       });
 
       const result = await hardwarePrinter.printDirect(printerName, buffer);
@@ -1969,86 +2147,10 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-// Automatic 11:00 PM Daily Shift Close & Startup Reconciliation
-function checkAndAutoCloseShifts() {
-  try {
-    const activeShifts = safeReadJson(ACTIVE_SHIFTS_PATH, {});
-    if (!activeShifts || typeof activeShifts !== 'object') return;
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    const isPast11PM = now.getHours() >= 23;
-    let modified = false;
-
-    for (const [term, shift] of Object.entries(activeShifts)) {
-      if (!shift || !shift.opened_at) continue;
-      const shiftDate = shift.opened_at.split('T')[0];
-      const isPreviousDay = shiftDate < todayStr;
-
-      // Auto close if shift belongs to a previous calendar day, OR if today past 11:00 PM
-      if (isPreviousDay || (isPast11PM && shiftDate === todayStr)) {
-        console.log(`[Auto Shift Close] Auto-finalizing shift for ${term} (Opened: ${shift.opened_at}, PreviousDay: ${isPreviousDay}, Past11PM: ${isPast11PM})`);
-        const queue = safeReadJson(QUEUE_PATH, []);
-        const shiftStart = new Date(shift.opened_at);
-        const shiftSales = queue.filter(s => {
-          const saleDate = new Date(s.created_at || s.date);
-          return saleDate >= shiftStart && (!s.terminal_id || s.terminal_id === term);
-        });
-
-        let cashTotal = 0, cardTotal = 0, transferTotal = 0, creditTotal = 0, grossRev = 0;
-        for (const s of shiftSales) {
-          grossRev += (parseFloat(s.total) || 0);
-          const mode = (s.payment_mode || 'CASH').toLowerCase();
-          if (mode === 'cash') cashTotal += (parseFloat(s.total) || 0);
-          else if (mode.includes('moniepoint') || mode.includes('card') || mode.includes('pos')) cardTotal += (parseFloat(s.total) || 0);
-          else if (mode.includes('transfer') || mode.includes('bank')) transferTotal += (parseFloat(s.total) || 0);
-          else if (mode.includes('credit') || mode.includes('account')) creditTotal += (parseFloat(s.total) || 0);
-        }
-
-        const openingFloat = parseFloat(shift.opening_float) || 0;
-        const expectedCash = openingFloat + cashTotal;
-        const report = {
-          report_id: `Z-AUTO-${Date.now().toString(36).toUpperCase()}`,
-          shift_id: shift.shift_id,
-          terminal_id: term,
-          cashier_id: shift.cashier_id || 'system',
-          cashier_name: shift.cashier_name || 'System Auto-Close',
-          opened_at: shift.opened_at_local || shift.opened_at,
-          closed_at: formatLocalTime(),
-          opening_float: openingFloat,
-          total_sales: shiftSales.length,
-          gross_revenue: grossRev,
-          cash_total: cashTotal,
-          card_total: cardTotal,
-          transfer_total: transferTotal,
-          credit_total: creditTotal,
-          expected_cash: expectedCash,
-          counted_cash: expectedCash,
-          variance: 0,
-          variance_status: isPreviousDay ? 'AUTO_CLOSED_NEXT_DAY_CATCHUP' : 'AUTO_CLOSED_AT_11PM'
-        };
-
-        const reports = safeReadJson(SHIFTS_PATH, []);
-        reports.push(report);
-        fs.writeFileSync(SHIFTS_PATH, JSON.stringify(reports, null, 2), 'utf8');
-
-        delete activeShifts[term];
-        modified = true;
-      }
-    }
-
-    if (modified) {
-      fs.writeFileSync(ACTIVE_SHIFTS_PATH, JSON.stringify(activeShifts, null, 2), 'utf8');
-    }
-  } catch (err) {
-    console.error('[checkAndAutoCloseShifts] Error:', err.message);
-  }
-}
-
   // 10b. GET /api/shifts/active (Get current active shift for terminal/cashier)
   if (req.method === 'GET' && pathname === '/api/shifts/active') {
     try {
       checkAndAutoCloseShifts();
-      const parsedUrl = new URL(req.url, `http://${req.headers.host}`);
       const term = parsedUrl.searchParams.get('terminal_id') || 'TERM-01';
       const activeShifts = safeReadJson(ACTIVE_SHIFTS_PATH, {});
       const active = activeShifts[term] || null;
@@ -2208,7 +2310,11 @@ function checkAndAutoCloseShifts() {
       const printerName = body.printer_name || '';
       const buffer = hardwarePrinter.formatEscPosZReport(report, {
         paper: body.paper || '80',
-        copies: parseInt(body.copies, 10) || 2
+        copies: parseInt(body.copies, 10) || 2,
+        storeName: STORE_CONFIG.store_name,
+        storeBranch: STORE_CONFIG.branch_label,
+        storeAddress: STORE_CONFIG.address,
+        storePhones: STORE_CONFIG.phones || String(body.phones || '').trim()
       });
       const result = await hardwarePrinter.printDirect(printerName, buffer);
       res.writeHead(result.success ? 200 : 500);
@@ -2221,17 +2327,6 @@ function checkAndAutoCloseShifts() {
 
   res.writeHead(404);
   res.end(JSON.stringify({ error: 'Endpoint Not Found' }));
-});
-
-// Global Process Watchdog: Guarantee POS Hub never crashes due to cloud sync or Playwright glitches
-process.on('uncaughtException', (err) => {
-  console.error('⚠️ [POS Server Watchdog] Uncaught exception safely handled:', err.message);
-  try { writeSyncLog('ERROR', `Watchdog caught uncaught exception: ${err.message}`); } catch (e) { }
-});
-
-process.on('unhandledRejection', (reason) => {
-  console.error('⚠️ [POS Server Watchdog] Unhandled promise rejection safely handled:', reason?.message || reason);
-  try { writeSyncLog('WARN', `Watchdog caught unhandled rejection: ${reason?.message || reason}`); } catch (e) { }
 });
 
 function startServer() {
@@ -2266,5 +2361,5 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { startServer, server };
+module.exports = { startServer, server, writeJsonAtomic, syncOfflineSalesToZoho, repairSalesInZoho, checkDailyDr, pullCloudDataFromZoho, createZohoSession, closeZohoSession };
 
