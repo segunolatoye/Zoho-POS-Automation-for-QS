@@ -39,20 +39,27 @@ global.fetch = async (url, opts = {}) => {
 
   function handle() {
     if (method === 'GET' && route === 'invoices') {
-      return { code: 0, invoices: zoho.invoices.filter(i => i.reference_number.startsWith(q('reference_number'))) };
+      if (q('status')) return { code: 0, invoices: zoho.invoices.filter(i => q('status') === 'draft' ? i.status === 'draft' : i.status !== 'draft' && i.balance > 0) };
+      const ref = q('reference_number');
+      if (!ref) return { code: 0, invoices: zoho.invoices };
+      return { code: 0, invoices: zoho.searchLag ? [] : zoho.invoices.filter(i => i.reference_number.startsWith(ref)) };
     }
     if (method === 'POST' && route === 'invoices') {
       const total = Math.round(body.line_items.reduce((s, l) => s + l.quantity * l.rate, 0) * 100) / 100;
       const n = zoho.invoices.length + 1;
       const invoice = { ...body, invoice_id: `inv${n}`, invoice_number: `INV-${n}`, status: 'draft', total, balance: total };
       zoho.invoices.push(invoice);
+      if (zoho.loseInvoiceReply) {
+        zoho.loseInvoiceReply = false;
+        return new Error('network dropped');
+      }
       return { code: 0, invoice };
     }
     const inv = route.match(/^invoices\/(\w+)(\/status\/sent)?$/);
     if (inv) {
       const invoice = zoho.invoices.find(i => i.invoice_id === inv[1]);
       if (inv[2]) invoice.status = 'sent';
-      return { code: 0, invoice };
+      return { code: 0, invoice: { ...invoice, payments: zoho.payments.filter(p => p.invoices[0].invoice_id === invoice.invoice_id) } };
     }
     if (route === 'customerpayments' && method === 'GET') {
       return { code: 0, customerpayments: zoho.payments.filter(p => p.reference_number === q('reference_number')) };
@@ -164,6 +171,99 @@ const tests = {
     assert.strictEqual(read('offline_sales_queue.json')[0].status, 'PENDING_SYNC');
   },
 
+  'a receipt number already used by a different sale is not treated as this sale': async () => {
+    const other = { invoice_id: 'old', invoice_number: 'KI-OLD', reference_number: 'QS-00001', customer_id: 'x', status: 'paid', balance: 0, line_items: [] };
+    for (const clash of [{ date: '2025-11-09', total: 2000 }, { date: '2026-01-01', total: 2800 }]) {
+      write('offline_sales_queue.json', [makeSale(1)]);
+      zoho.invoices = [{ ...other, ...clash }];
+      await push();
+      const [sale] = read('offline_sales_queue.json');
+      assert.strictEqual(sale.status, 'PENDING_SYNC');
+      assert.match(sale.last_sync_error, /already used in Zoho by a different sale \(KI-OLD/);
+      assert.strictEqual(sale.zoho_invoice_id, undefined);
+      assert.strictEqual(zoho.invoices.length, 1);
+      assert.strictEqual(zoho.payments.length, 0);
+    }
+  },
+
+  'a retry does not duplicate an invoice that Zoho search cannot find yet': async () => {
+    for (const lost of ['payment', 'invoice']) {
+      write('offline_sales_queue.json', [makeSale(1)]);
+      zoho.invoices = []; zoho.payments = [];
+      zoho.searchLag = true;
+      let failed = false;
+      zoho.fail = (m, r) => {
+        if (m !== 'POST' || failed) return null;
+        if (lost === 'payment' && r === 'customerpayments') { failed = true; return { code: 9, message: 'busy' }; }
+        return null;
+      };
+      zoho.loseInvoiceReply = lost === 'invoice';
+      await push();
+      assert.strictEqual(read('offline_sales_queue.json')[0].status, 'PENDING_SYNC');
+      await push();
+      assert.strictEqual(read('offline_sales_queue.json')[0].status, 'SYNCED');
+      assert.strictEqual(zoho.invoices.length, 1);
+      assert.strictEqual(zoho.payments.length, 1);
+    }
+  },
+
+  'a synced sale left in draft or unpaid is finished once, for the money the till received': async () => {
+    const split = { payments: [{ mode: 'Cash', amount: 500 }, { mode: 'Moniepoint POS', amount: 1500 }] };
+    const sales = [1, 2, 3].map(n => makeSale(n, { status: 'SYNCED', zoho_invoice_id: `inv${n}`, ...(n === 3 ? { ...split, zoho_payment_id: 'p1' } : {}) }));
+    const invoice = (n, x) => ({ invoice_id: `inv${n}`, invoice_number: `INV-${n}`, reference_number: `QS-0000${n}`, customer_id: 'x', date: '2026-01-01', line_items: [{ quantity: 2 }], status: 'sent', total: 2000, balance: 2000, ...x });
+    zoho.invoices = [invoice(1, { status: 'draft' }), invoice(2, { total: 1999.96, balance: 1999.96 }), invoice(3, { balance: 1500 })];
+    zoho.payments = [{ payment_id: 'p1', reference_number: 'QS-00003-1', amount: 500, invoices: [{ invoice_id: 'inv3' }] }];
+    write('offline_sales_queue.json', sales);
+
+    const preview = await server.repairSalesInZoho({ dryRun: true });
+    assert.strictEqual(preview.repaired.length, 3);
+    assert.strictEqual(zoho.payments.length, 1);
+    assert.strictEqual(zoho.invoices[0].status, 'draft');
+    assert.deepStrictEqual(read('offline_sales_queue.json'), sales);
+
+    await assert.rejects(server.repairSalesInZoho({ sales }), /only be previewed/);
+
+    const done = await server.repairSalesInZoho();
+    assert.deepStrictEqual(done.review, []);
+    assert.deepStrictEqual(zoho.invoices.map(i => i.balance), [0, 0, 0]);
+    assert.notStrictEqual(zoho.invoices[0].status, 'draft');
+    assert.deepStrictEqual(zoho.payments.map(p => p.amount), [500, 2000, 1999.96, 1500]);
+
+    assert.strictEqual((await server.repairSalesInZoho()).repaired.length, 0);
+    assert.strictEqual(zoho.payments.length, 4);
+  },
+
+  'kobo left owing by an older sync is cleared once': async () => {
+    write('offline_sales_queue.json', [makeSale(1, { status: 'SYNCED', zoho_invoice_id: 'inv1', zoho_payment_id: 'p1' })]);
+    zoho.invoices = [{ invoice_id: 'inv1', invoice_number: 'INV-1', reference_number: 'QS-00001', customer_id: 'x', date: '2026-01-01', line_items: [{ quantity: 6 }], status: 'partially_paid', total: 2000.02, balance: 0.02 }];
+    zoho.payments = [{ payment_id: 'p1', reference_number: 'QS-00001', amount: 2000, invoices: [{ invoice_id: 'inv1' }] }];
+    assert.deepStrictEqual((await server.repairSalesInZoho()).review, []);
+    assert.strictEqual(zoho.invoices[0].balance, 0);
+    assert.deepStrictEqual(zoho.payments.map(p => p.amount), [2000, 0.02]);
+    await server.repairSalesInZoho();
+    assert.strictEqual(zoho.payments.length, 2);
+  },
+
+  'the repair never pays a credit sale, and leaves anything doubtful for a person': async () => {
+    const synced = (n, x) => makeSale(n, { status: 'SYNCED', zoho_invoice_id: `inv${n}`, ...x });
+    write('offline_sales_queue.json', [
+      synced(1, credit()), synced(2, credit()), synced(3), synced(4, { zoho_payment_id: 'gone' }), synced(5),
+      synced(6, { payments: [{ mode: 'Cash', amount: 700 }] }), synced(7, { date: '2025-01-01' })
+    ]);
+    zoho.invoices = [1, 2, 3, 4, 5, 6, 7].map(n => ({
+      invoice_id: `inv${n}`, invoice_number: `INV-${n}`, reference_number: `QS-0000${n}`, customer_id: 'x', date: n === 3 ? '2025-06-01' : n === 7 ? '2025-01-01' : '2026-01-01',
+      line_items: [], status: n === 2 ? 'draft' : 'overdue', total: 2000, balance: n === 5 ? 1000 : 2000
+    }));
+    zoho.payments = [{ payment_id: 'hand', reference_number: '', amount: 1000, invoices: [{ invoice_id: 'inv5' }] }];
+    const r = await server.repairSalesInZoho({ since: '2026-01-01' });
+    assert.strictEqual(r.credit_unpaid, 1);
+    assert.deepStrictEqual(r.repaired.map(e => e.receipt), ['QS-00002']);
+    assert.strictEqual(zoho.invoices[1].status, 'sent');
+    assert.deepStrictEqual(r.review.map(e => e.receipt), ['QS-00003', 'QS-00004', 'QS-00005', 'QS-00006']);
+    assert.strictEqual(zoho.payments.length, 1);
+    assert.match(read('offline_sales_queue.json')[4].zoho_review, /entered by hand/);
+  },
+
   'an already synced sale is not pushed again': async () => {
     write('offline_sales_queue.json', [makeSale(1, { status: 'SYNCED' })]);
     assert.strictEqual((await push('sale_1')).count, 0);
@@ -177,7 +277,7 @@ const tests = {
     assert.strictEqual(zoho.invoices[0].balance, 0);
   },
 
-  'kobo rounding between till and invoice does not block the payment': async () => {
+  'kobo rounding between till and invoice neither blocks the payment nor leaves a balance': async () => {
     write('offline_sales_queue.json', [makeSale(1, {
       total: 1000, payments: [{ mode: 'Cash', amount: 1000 }],
       line_items: [{ item_id: 'A', name: 'A', unit: 'pcs', quantity: 3, rate: 333.33 }]
@@ -185,6 +285,14 @@ const tests = {
     await push();
     assert.strictEqual(read('offline_sales_queue.json')[0].status, 'SYNCED');
     assert.strictEqual(zoho.payments[0].amount, 999.99);
+
+    write('offline_sales_queue.json', [makeSale(2, {
+      total: 17500, payments: [{ mode: 'Cash', amount: 7500 }, { mode: 'Cash', amount: 10000 }],
+      line_items: [{ item_id: 'A', name: 'A', unit: 'pcs', quantity: 6, rate: 2916.67 }]
+    })]);
+    await push();
+    assert.deepStrictEqual(zoho.payments.slice(1).map(p => p.amount), [7500, 10000.02]);
+    assert.strictEqual(zoho.invoices[1].balance, 0);
   },
 
   'a similar customer name is not billed': async () => {

@@ -94,11 +94,35 @@ function invoiceNotes(sale, customerId) {
   return notes.join(' | ');
 }
 
+// Zoho totals can differ from the till by kobo rounding on each unit.
+function isSameSale(sale, invoice) {
+  const quantity = (sale.line_items || []).reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+  return invoice.date === sale.date && Math.abs(Number(invoice.total) - Number(sale.total)) <= 1 + quantity * 0.01;
+}
+
 async function findInvoice(sale, ctx) {
+  // Zoho's search can miss an invoice for a while after it is created, so trust the saved ID first.
+  if (sale.zoho_invoice_id) return { invoice_id: sale.zoho_invoice_id };
+
   const res = await ctx.api('GET', `invoices?reference_number=${encodeURIComponent(sale.receipt_number)}`);
   // Without a definite answer, creating an invoice could duplicate the sale.
   if (res?.code !== 0 || !Array.isArray(res.invoices)) throw zohoError(res, 'Could not check Zoho for an existing invoice');
-  return res.invoices.find(i => String(i.reference_number || '').trim() === String(sale.receipt_number).trim()) || null;
+  let candidates = res.invoices;
+  if (!candidates.length && sale.sync_attempts > 1) {
+    // An earlier attempt may have created it without the till seeing the reply. The newest-first list has no such delay.
+    const recent = await ctx.api('GET', 'invoices?sort_column=created_time&sort_order=D&per_page=200');
+    if (recent?.code !== 0 || !Array.isArray(recent.invoices)) throw zohoError(recent, 'Could not check Zoho for an existing invoice');
+    candidates = recent.invoices;
+  }
+  const sameNumber = candidates.filter(i => String(i.reference_number || '').trim() === String(sale.receipt_number).trim());
+  if (!sameNumber.length) return null;
+
+  // A receipt number alone does not prove it is this sale: another till can have issued the same number.
+  const match = sameNumber.find(i => isSameSale(sale, i));
+  if (match) return match;
+  const other = sameNumber[0];
+  throw new Error(`Receipt number ${sale.receipt_number} is already used in Zoho by a different sale ` +
+    `(${other.invoice_number}, ${other.date}, \u20A6${Number(other.total).toLocaleString()}). This sale was not posted`);
 }
 
 async function createInvoice(sale, customerId, ctx) {
@@ -136,6 +160,10 @@ async function getInvoice(id, ctx) {
 }
 
 async function findPayment(reference, invoice, ctx) {
+  // Payments listed on the invoice itself are current. The search below can lag behind.
+  const applied = (invoice.payments || []).find(p => String(p.reference_number || '').trim() === reference);
+  if (applied) return applied;
+
   const res = await ctx.api('GET', `customerpayments?reference_number=${encodeURIComponent(reference)}`);
   const list = res?.customerpayments || res?.payments;
   if (res?.code !== 0 || !Array.isArray(list)) throw zohoError(res, 'Could not check Zoho for an existing payment');
@@ -161,6 +189,29 @@ async function recordPayments(sale, invoice, isNewInvoice, ctx) {
   // Per-unit rates are rounded to kobo, so the invoice can differ slightly from the till total.
   const quantity = (invoice.line_items || sale.line_items || []).reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
   const tolerance = 1 + quantity * 0.01;
+  const koboRounding = 0.01 + quantity * 0.005;
+  const lastSplit = splits.reduce((last, p, i) => (roundMoney(p.amount) > 0 ? i : last), -1);
+
+  async function post(mode, amount, reference) {
+    const account = paymentAccount(mode, accounts);
+    const res = await ctx.api('POST', 'customerpayments', {
+      customer_id: invoice.customer_id,
+      payment_mode: account.mode,
+      amount,
+      date: sale.date,
+      account_id: account.accountId,
+      ...(locationId ? { location_id: locationId } : {}),
+      reference_number: reference,
+      invoices: [{ invoice_id: invoice.invoice_id, amount_applied: amount }]
+    });
+    if (res?.code !== 0 || !res.payment) {
+      throw new Error(`Invoice ${invoice.invoice_number} is in Zoho but the ${mode} payment failed: ${res?.message || 'no reply'}`);
+    }
+    recorded[reference] = res.payment.payment_id;
+    balance = roundMoney(balance - amount);
+    ctx.save({ zoho_payments: { ...recorded } });
+    ctx.log(`Payment logged: \u20A6${amount.toLocaleString()} -> ${account.mode} (${account.accountId})`);
+  }
 
   for (let i = 0; i < splits.length; i++) {
     const wanted = roundMoney(splits[i].amount);
@@ -184,27 +235,16 @@ async function recordPayments(sale, invoice, isNewInvoice, ctx) {
     if (wanted - balance > tolerance) {
       throw new Error(`Payment of ₦${wanted.toLocaleString()} is more than the ₦${balance.toLocaleString()} due on Zoho invoice ${invoice.invoice_number}`);
     }
-    const amount = Math.min(wanted, balance);
+    // The last payment also clears a few kobo of rounding, which would otherwise leave the invoice overdue.
+    const amount = i === lastSplit && Math.abs(balance - wanted) <= koboRounding ? balance : Math.min(wanted, balance);
     if (amount <= 0) continue;
 
-    const account = paymentAccount(splits[i].mode, accounts);
-    const res = await ctx.api('POST', 'customerpayments', {
-      customer_id: invoice.customer_id,
-      payment_mode: account.mode,
-      amount,
-      date: sale.date,
-      account_id: account.accountId,
-      ...(locationId ? { location_id: locationId } : {}),
-      reference_number: reference,
-      invoices: [{ invoice_id: invoice.invoice_id, amount_applied: amount }]
-    });
-    if (res?.code !== 0 || !res.payment) {
-      throw new Error(`Invoice ${invoice.invoice_number} is in Zoho but the ${splits[i].mode} payment failed: ${res?.message || 'no reply'}`);
-    }
-    recorded[reference] = res.payment.payment_id;
-    balance = roundMoney(balance - amount);
-    ctx.save({ zoho_payments: { ...recorded } });
-    ctx.log(`Payment logged: ₦${amount.toLocaleString()} -> ${account.mode} (${account.accountId})`);
+    await post(splits[i].mode, amount, reference);
+  }
+
+  // Older syncs posted the whole-naira payment and left a few kobo owing. Clear only that rounding.
+  if (lastSplit >= 0 && balance > 0 && balance <= koboRounding) {
+    await post(splits[lastSplit].mode, balance, `${sale.receipt_number}-KOBO`);
   }
 
   return Object.values(recorded);
@@ -239,4 +279,4 @@ async function pushSaleToZoho(sale, ctx) {
   return { invoice, paymentIds };
 }
 
-module.exports = { pushSaleToZoho, isCreditSale };
+module.exports = { pushSaleToZoho, isCreditSale, isSameSale, getInvoice };

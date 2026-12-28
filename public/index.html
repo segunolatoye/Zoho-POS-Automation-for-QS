@@ -4641,7 +4641,11 @@ function updateOrdersTableRows() {
         </td>
         <td><b style="font-size:13px">${NGN(s.total)}</b></td>
         <td>
-          ${isSynced ? `
+          ${isSynced && s.zoho_review ? `
+            <span class="st" style="background:#fff3bf;color:#d9480f;border:1px solid #ffd43b;white-space:nowrap" title="${escapeHtml(s.zoho_review)}">
+              <i class="fa-solid fa-triangle-exclamation"></i> Check in Zoho
+            </span>
+          ` : isSynced ? `
             <span class="st ok" style="white-space:nowrap"><i class="fa-solid fa-check"></i> Synced</span>
           ` : hasSyncError ? `
             <span class="st" style="background:#ffe3e3;color:#c92a2a;border:1px solid #ffa8a8;white-space:nowrap" title="${escapeHtml(s.last_sync_error || 'Sync Error')}">
@@ -5009,6 +5013,12 @@ function viewOrderDetails(saleId) {
           </div>
           <button class="rs" onclick="closeModal()" style="font-size:16px;padding:4px 10px">✕</button>
         </div>
+
+        ${s.zoho_review && isSynced ? `
+          <div style="background:#fff9db;border:1px solid #ffd43b;padding:10px 14px;border-radius:8px;color:#d9480f;margin-bottom:14px;font-size:12px">
+            <b>Check invoice ${escapeHtml(s.zoho_invoice_number || '')} in Zoho:</b> ${escapeHtml(s.zoho_review)}
+          </div>
+        ` : ''}
 
         ${s.last_sync_error && !isSynced ? `
           <div style="background:#fff5f5;border:1px solid #ffa8a8;padding:10px 14px;border-radius:8px;color:#c92a2a;margin-bottom:14px;font-size:12px;display:flex;align-items:center;gap:10px">

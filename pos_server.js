@@ -21,6 +21,7 @@ const {
   applyMatchingConversionIds
 } = require('./modules/zoho_invoice_units');
 const { pushSaleToZoho } = require('./modules/zoho_sale_push');
+const { repairSyncedSales } = require('./modules/zoho_sale_repair');
 const {
   loadStoreConfig,
   formatOrderNumber,
@@ -869,6 +870,12 @@ async function executePullSync(reason = 'scheduled') {
       writeSyncLog('WARN', `Auto-Push warning: ${pushErr.message}`);
     }
 
+    try {
+      await autoRepairSales();
+    } catch (repairErr) {
+      writeSyncLog('WARN', `Draft and payment check failed: ${repairErr.message}`);
+    }
+
     const res = await pullCloudDataFromZoho();
     return res;
   } catch (err) {
@@ -910,6 +917,57 @@ function startSyncScheduler() {
   }, 10 * 1000);
 }
 
+// Zoho calls run inside the signed-in Zoho page.
+function zohoApi({ frame, headers, invOrgId }) {
+  return (method, endpoint, body) => frame.evaluate(async ({ url, m, h, b }) => {
+    const r = await fetch(url, { method: m, headers: h, ...(b ? { body: JSON.stringify(b) } : {}) });
+    return await r.json();
+  }, {
+    url: `/posapi/api/v1/${endpoint}${endpoint.includes('?') ? '&' : '?'}organization_id=${invOrgId}`,
+    m: method,
+    h: headers,
+    b: body || null
+  });
+}
+
+// Finish synced sales whose Zoho invoice is still a draft or is missing a payment the till received.
+// `sales` previews another till's file. It is never applied: that till must record its own repairs.
+async function repairSalesInZoho({ dryRun = false, since = '', sales = null } = {}) {
+  if (sales && !dryRun) throw new Error("Another till's sales can only be previewed");
+  const session = await createZohoSession();
+  try {
+    return await repairSyncedSales(sales || safeReadJson(QUEUE_PATH, []), {
+      api: zohoApi(session),
+      save: (sale, patch) => {
+        Object.assign(sale, patch);
+        updateQueuedSale(sale.id, patch);
+      },
+      catalog: safeReadJson(CATALOG_PATH, []),
+      unitGroups: safeReadJson(UNIT_GROUPS_PATH, []),
+      storeConfig: STORE_CONFIG,
+      log: msg => console.log(`  ${msg}`),
+      warn: msg => writeSyncLog('WARN', msg)
+    }, { dryRun, since });
+  } finally {
+    await closeZohoSession(session);
+  }
+}
+
+// Hourly, and only for the last 7 days. Older sales are repaired with scripts/repair_synced_sales.js after a preview.
+const REPAIR_EVERY_MS = 60 * 60 * 1000;
+const REPAIR_DAYS = 7;
+let lastRepairAt = 0;
+
+async function autoRepairSales() {
+  const since = new Date(Date.now() - REPAIR_DAYS * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const recent = safeReadJson(QUEUE_PATH, []).some(s => s.status === 'SYNCED' && s.zoho_invoice_id && String(s.date || '') >= since);
+  if (!recent || Date.now() - lastRepairAt < REPAIR_EVERY_MS) return;
+  lastRepairAt = Date.now();
+  const r = await repairSalesInZoho({ since });
+  r.repaired.forEach(e => writeSyncLog('SUCCESS', `Repaired ${e.receipt} (${e.invoice}): was ${e.was}, ₦${e.owing.toLocaleString()} owing`));
+  r.review.forEach(e => writeSyncLog('WARN', `${e.receipt} (${e.invoice}) needs checking in Zoho: ${e.reason}`));
+}
+
 // Background sync function: Push offline sales to Zoho (all pending or single targeted sale)
 async function syncOfflineSalesToZoho(targetSaleId = null) {
   const isTarget = q => !targetSaleId || q.id === targetSaleId || q.order_id === targetSaleId || q.receipt_number === targetSaleId;
@@ -924,17 +982,8 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
   let session = null;
   try {
     session = await createZohoSession();
-    const { page, frame, headers, invOrgId } = session;
-
-    const api = (method, endpoint, body) => frame.evaluate(async ({ url, m, h, b }) => {
-      const r = await fetch(url, { method: m, headers: h, ...(b ? { body: JSON.stringify(b) } : {}) });
-      return await r.json();
-    }, {
-      url: `/posapi/api/v1/${endpoint}${endpoint.includes('?') ? '&' : '?'}organization_id=${invOrgId}`,
-      m: method,
-      h: headers,
-      b: body || null
-    });
+    const { page } = session;
+    const api = zohoApi(session);
 
     let syncedCount = 0;
     const failures = [];
@@ -2218,5 +2267,5 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { startServer, server, syncOfflineSalesToZoho, pullCloudDataFromZoho, createZohoSession, closeZohoSession };
+module.exports = { startServer, server, syncOfflineSalesToZoho, repairSalesInZoho, pullCloudDataFromZoho, createZohoSession, closeZohoSession };
 
