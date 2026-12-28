@@ -4,7 +4,7 @@ const path = require('path');
 const os = require('os');
 const dns = require('dns');
 const { chromium } = require('playwright-core');
-const { spawn, execSync } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const hardwarePrinter = require('./modules/hardware_printer');
 const backupManager = require('./modules/backup_manager');
 const updateEngine = require('./scripts/update_pos');
@@ -18,14 +18,13 @@ const {
 const {
   findUnitGroup,
   itemConversions,
-  applyMatchingConversionIds,
-  resolveZohoInvoiceLine
+  applyMatchingConversionIds
 } = require('./modules/zoho_invoice_units');
+const { pushSaleToZoho } = require('./modules/zoho_sale_push');
 const {
   loadStoreConfig,
   formatOrderNumber,
   parseOrderNumber,
-  buildPaymentModeMap,
   publicStoreConfig
 } = require('./modules/store_config');
 
@@ -97,6 +96,22 @@ function safeReadJson(filePath, fallback = null) {
     console.error(`[safeReadJson] Error reading ${filePath}:`, err.message);
     return fallback;
   }
+}
+
+function writeJsonAtomic(filePath, data) {
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+// Patch one queued sale on a fresh copy of the queue. A sync runs for many seconds while tills keep
+// selling, so writing back a copy loaded earlier would erase those sales. Must stay synchronous.
+function updateQueuedSale(saleId, patch) {
+  const queue = safeReadJson(QUEUE_PATH, []);
+  const sale = queue.find(s => s.id === saleId);
+  if (!sale) throw new Error(`Sale ${saleId} is no longer in the queue`);
+  Object.assign(sale, patch);
+  writeJsonAtomic(QUEUE_PATH, queue);
 }
 
 // Concurrency mutex lock: serializes checkout processing so simultaneous taps from multiple stations never race
@@ -257,9 +272,17 @@ function getAvailableBrowserChannel() {
   return 'msedge';
 }
 
-function killOrphanBrowserProfileProcesses() {
+// Only touches browsers started on our own profile folder. The till itself runs in Chrome or Edge.
+function killOrphanBrowserProfileProcesses(userDataDir) {
+  const script = "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | " +
+    'Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($env:QS_ZOHO_PROFILE.ToLower()) } | ' +
+    'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }';
   try {
-    execSync('powershell -NoProfile -Command "Get-Process -Name chrome,msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"', { stdio: 'ignore', timeout: 6000 });
+    execFileSync('powershell', ['-NoProfile', '-Command', script], {
+      stdio: 'ignore',
+      timeout: 15000,
+      env: { ...process.env, QS_ZOHO_PROFILE: userDataDir }
+    });
   } catch (e) { }
 }
 
@@ -289,7 +312,7 @@ async function createZohoSession() {
   } catch (launchErr) {
     if (launchErr.message && launchErr.message.includes('Opening in existing browser session')) {
       console.warn('⚠️ Stale Chromium profile lock detected. Auto-clearing orphan processes and retrying...');
-      killOrphanBrowserProfileProcesses();
+      killOrphanBrowserProfileProcesses(userDataDir);
       cleanStaleProfileLocks(userDataDir);
       await new Promise(r => setTimeout(r, 1200));
       try {
@@ -352,8 +375,10 @@ async function createZohoSession() {
 }
 
 async function closeZohoSession(session) {
+  // No session means this caller never got the lock. Another sync may still hold it.
+  if (!session) return;
   try {
-    if (session && session.context) {
+    if (session.context) {
       await session.context.close().catch(() => { });
     }
   } finally {
@@ -704,17 +729,24 @@ async function pullCloudDataFromZoho() {
 
     let updatedStockCount = 0;
     let newItemsAdded = 0;
+    const refreshedStockIds = new Set();
+    const missingBranchStock = [];
 
     for (const z of allZohoItems) {
       const itemId = String(z.item_id);
-      const locStock = locationStockMap.has(itemId) ? locationStockMap.get(itemId) : null;
+      // For a configured branch, never fall back to the item's general figure: it can include other branches.
+      const branchStock = STORE_CONFIG.zoho_location_id
+        ? (locationStockMap.has(itemId) ? locationStockMap.get(itemId) : null)
+        : parseZohoStock(z);
+      if (branchStock === null) missingBranchStock.push(itemId);
       if (catalogMap.has(itemId)) {
         const it = catalogMap.get(itemId);
 
         // Replace local stock with this store's base-unit balance in Zoho. Do not add, and do not multiply by carton size.
-        const newStock = locStock !== null ? locStock : parseZohoStock(z);
-        if (newStock !== null) {
-          replaceStockFromZoho(it, newStock);
+        // With no branch figure, keep the till's own running balance.
+        if (branchStock !== null) {
+          replaceStockFromZoho(it, branchStock);
+          refreshedStockIds.add(itemId);
           updatedStockCount++;
         }
 
@@ -745,12 +777,17 @@ async function pullCloudDataFromZoho() {
         applyMatchingConversionIds(it, itemConversions(it, unitGroups, z));
       } else if (z.status === 'active') {
         // Discovered NEW ITEM created in Zoho!
-        const zScoped = locStock !== null ? { ...z, stock_on_hand: locStock, available_stock: locStock } : z;
+        const openingStock = branchStock !== null ? branchStock : 0;
+        const zScoped = { ...z, stock_on_hand: openingStock, available_stock: openingStock };
         const newItem = buildCatalogItemFromZoho(zScoped, unitGroupsMap);
         catalog.push(newItem);
         catalogMap.set(itemId, newItem);
         newItemsAdded++;
       }
+    }
+
+    if (missingBranchStock.length > 0) {
+      writeSyncLog('WARN', `${missingBranchStock.length} item(s) had no ${STORE_CONFIG.zoho_location_name} stock figure in Zoho. Local stock kept for existing items, 0 for new ones.`);
     }
 
     // Re-read the live catalog so a sale made during this pull is not overwritten,
@@ -760,7 +797,7 @@ async function pullCloudDataFromZoho() {
     const pendingSales = fs.existsSync(QUEUE_PATH)
       ? safeReadJson(QUEUE_PATH, []).filter(s => s.status === 'PENDING_SYNC')
       : [];
-    applyPendingReservations(catalog, pendingSales);
+    applyPendingReservations(catalog, pendingSales, refreshedStockIds);
 
     // Atomically write updated catalog
     const tmpCat = `${CATALOG_PATH}.tmp`;
@@ -825,7 +862,7 @@ async function executePullSync(reason = 'scheduled') {
         if (pending.length > 0) {
           writeSyncLog('INFO', `Auto-Push: Found ${pending.length} pending offline sales. Pushing to Zoho Books before inventory pull...`);
           const pushRes = await syncOfflineSalesToZoho();
-          writeSyncLog('SUCCESS', `Auto-Push: ${pushRes.message}`);
+          writeSyncLog(pushRes.failed_count ? 'WARN' : 'SUCCESS', `Auto-Push: ${pushRes.message}`);
         }
       }
     } catch (pushErr) {
@@ -875,10 +912,8 @@ function startSyncScheduler() {
 
 // Background sync function: Push offline sales to Zoho (all pending or single targeted sale)
 async function syncOfflineSalesToZoho(targetSaleId = null) {
-  const queue = safeReadJson(QUEUE_PATH, []);
-  const pending = targetSaleId
-    ? queue.filter(q => q.id === targetSaleId || q.order_id === targetSaleId || q.receipt_number === targetSaleId)
-    : queue.filter(q => q.status === 'PENDING_SYNC');
+  const isTarget = q => !targetSaleId || q.id === targetSaleId || q.order_id === targetSaleId || q.receipt_number === targetSaleId;
+  const pending = safeReadJson(QUEUE_PATH, []).filter(q => q.status === 'PENDING_SYNC' && isTarget(q));
 
   if (pending.length === 0) {
     return { count: 0, message: targetSaleId ? 'Target sale not found or already synced.' : 'All offline sales are already synced with Zoho!' };
@@ -889,250 +924,62 @@ async function syncOfflineSalesToZoho(targetSaleId = null) {
   let session = null;
   try {
     session = await createZohoSession();
-    const { context, page, frame, headers, invOrgId } = session;
-    const storeLocationId = STORE_CONFIG.zoho_location_id;
-    const paymentModeMap = buildPaymentModeMap(STORE_CONFIG);
+    const { page, frame, headers, invOrgId } = session;
+
+    const api = (method, endpoint, body) => frame.evaluate(async ({ url, m, h, b }) => {
+      const r = await fetch(url, { method: m, headers: h, ...(b ? { body: JSON.stringify(b) } : {}) });
+      return await r.json();
+    }, {
+      url: `/posapi/api/v1/${endpoint}${endpoint.includes('?') ? '&' : '?'}organization_id=${invOrgId}`,
+      m: method,
+      h: headers,
+      b: body || null
+    });
 
     let syncedCount = 0;
+    const failures = [];
 
     for (const sale of pending) {
+      const save = patch => {
+        Object.assign(sale, patch);
+        updateQueuedSale(sale.id, patch);
+      };
       try {
         console.log(`Syncing receipt ${sale.receipt_number} to Zoho...`);
-        sale.sync_attempts = (sale.sync_attempts || 0) + 1;
+        save({ sync_attempts: (sale.sync_attempts || 0) + 1 });
 
-        // Resolve customer_id: if local temporary ID (loc_cust_...) or invalid, search or create in Zoho
-        let targetCustomerId = sale.customer_id;
-        // Fix legacy walk-in ID 1560234000000102202 which was mistakenly mapped to 'kay bee' in Zoho
-        if (targetCustomerId === '1560234000000102202' && (!sale.customer_name || /walk\s*[-]?\s*in/i.test(sale.customer_name))) {
-          targetCustomerId = '1560234000000095179';
-          sale.customer_id = '1560234000000095179';
-        }
+        const { invoice, paymentIds } = await pushSaleToZoho(sale, {
+          api,
+          save,
+          catalog: safeReadJson(CATALOG_PATH, []),
+          unitGroups: safeReadJson(UNIT_GROUPS_PATH, []),
+          storeConfig: STORE_CONFIG,
+          log: msg => console.log(`  ${msg}`),
+          warn: msg => writeSyncLog('WARN', msg)
+        });
 
-        if (!targetCustomerId || String(targetCustomerId).startsWith('loc_cust_')) {
-          let resolvedId = null;
-          const custName = sale.customer_name || 'Customer';
-          if (!/walk\s*[-]?\s*in/i.test(custName)) {
-            try {
-              // 1. Check if contact exists in Zoho by name
-              const searchRes = await frame.evaluate(async ({ url, h }) => {
-                const r = await fetch(url, { headers: h });
-                return await r.json();
-              }, { url: `/posapi/api/v1/contacts?organization_id=${invOrgId}&contact_name=${encodeURIComponent(custName)}`, h: headers });
-
-              if (searchRes.code === 0 && Array.isArray(searchRes.contacts) && searchRes.contacts.length > 0) {
-                const matched = searchRes.contacts.find(c => c.contact_name && c.contact_name.toLowerCase() === custName.toLowerCase()) || searchRes.contacts[0];
-                resolvedId = matched.contact_id;
-                console.log(`  -> Found existing Zoho customer for "${custName}": ${resolvedId}`);
-              } else {
-                // 2. Create customer in Zoho
-                const createRes = await frame.evaluate(async ({ url, h, b }) => {
-                  const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
-                  return await r.json();
-                }, {
-                  url: `/posapi/api/v1/contacts?organization_id=${invOrgId}`,
-                  h: headers,
-                  b: { contact_name: custName, customer_name: custName }
-                });
-
-                if (createRes.code === 0 && createRes.contact) {
-                  resolvedId = createRes.contact.contact_id;
-                  console.log(`  -> Created new Zoho customer for "${custName}": ${resolvedId}`);
-                }
-              }
-            } catch (errCust) {
-              console.warn(`  ⚠️ Could not resolve customer in Zoho: ${errCust.message}`);
-            }
-          }
-
-          // Use resolved ID or fallback to standard Walk In Customer
-          targetCustomerId = resolvedId || '1560234000000095179';
-          sale.customer_id = targetCustomerId;
-        }
-
-        const catalog = safeReadJson(CATALOG_PATH, []);
-        const unitGroups = safeReadJson(UNIT_GROUPS_PATH, []);
-        const liveItemCache = new Map();
-
-        const loadLiveItem = async (itemId) => {
-          const key = String(itemId);
-          if (liveItemCache.has(key)) return liveItemCache.get(key);
-          try {
-            const itemRes = await frame.evaluate(async ({ url, h }) => {
-              const r = await fetch(url, { headers: h });
-              return await r.json();
-            }, { url: `/posapi/api/v1/items/${encodeURIComponent(key)}?organization_id=${invOrgId}`, h: headers });
-            const liveItem = itemRes?.item || null;
-            liveItemCache.set(key, liveItem);
-            return liveItem;
-          } catch (e) {
-            liveItemCache.set(key, null);
-            return null;
-          }
-        };
-
-        const invoiceLines = [];
-        for (const l of sale.line_items) {
-          const item = catalog.find(i => String(i.id) === String(l.item_id));
-          const liveItem = await loadLiveItem(l.item_id);
-          if (item && liveItem?.unit) item.zoho_unit = liveItem.unit;
-          const conversions = itemConversions(item, unitGroups, liveItem);
-          const resolved = resolveZohoInvoiceLine(item, l, conversions);
-          if (storeLocationId) resolved.location_id = storeLocationId;
-          invoiceLines.push(resolved);
-        }
-
-        const invPayload = {
-          customer_id: targetCustomerId,
-          date: sale.date,
-          due_date: sale.date,
-          ...(storeLocationId ? { location_id: storeLocationId } : {}),
-          transaction_rounding_type: 'no_rounding',
-          reference_number: sale.receipt_number,
-          salesperson_name: sale.tilled_by || sale.salesperson || '',
-          notes: (sale.customer_name && !/walk\s*[-]?\s*in/i.test(sale.customer_name) && targetCustomerId === '1560234000000095179')
-            ? `Customer: ${sale.customer_name} | Tilled By: ${sale.tilled_by || sale.salesperson || ''}`
-            : (sale.tilled_by ? `Tilled By: ${sale.tilled_by}` : ''),
-          line_items: invoiceLines
-        };
-
-        // 1. Idempotency Check: Verify if invoice already exists in Zoho by receipt reference number
-        const checkRes = await frame.evaluate(async ({ url, h }) => {
-          const r = await fetch(url, { headers: h });
-          return await r.json();
-        }, { url: `/posapi/api/v1/invoices?organization_id=${invOrgId}&reference_number=${encodeURIComponent(sale.receipt_number)}`, h: headers });
-
-        let inv = (checkRes.code === 0 && Array.isArray(checkRes.invoices) && checkRes.invoices.length > 0)
-          ? checkRes.invoices[0]
-          : null;
-
-        if (!inv) {
-          // Create Invoice if not already in Zoho
-          let invRes = await frame.evaluate(async ({ url, h, b }) => {
-            const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
-            return await r.json();
-          }, { url: `/posapi/api/v1/invoices?organization_id=${invOrgId}`, h: headers, b: invPayload });
-
-          // If Zoho rejects the conversion, retry with base-unit quantities.
-          // Do not drop the unit and let Zoho substitute carton for a pack sale.
-          if (invRes.code !== 0 && (invRes.code === 2804 || /unit conversion/i.test(invRes.message || ''))) {
-            console.log(`  ⚠️ Unit conversion rejected for ${sale.receipt_number} (${invRes.message}). Retrying with base units from the till...`);
-            const fallbackPayload = {
-              ...invPayload,
-              line_items: sale.line_items.map(l => {
-                const item = catalog.find(i => String(i.id) === String(l.item_id));
-                const resolved = resolveZohoInvoiceLine(item, l, []);
-                if (storeLocationId) resolved.location_id = storeLocationId;
-                return resolved;
-              })
-            };
-            const retryRes = await frame.evaluate(async ({ url, h, b }) => {
-              const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
-              return await r.json();
-            }, { url: `/posapi/api/v1/invoices?organization_id=${invOrgId}`, h: headers, b: fallbackPayload });
-
-            if (retryRes.code === 0 && retryRes.invoice) {
-              invRes = retryRes;
-              console.log(`  ✓ Fallback sync succeeded for ${sale.receipt_number}!`);
-            }
-          }
-
-          if (invRes.code === 0 && invRes.invoice) {
-            inv = invRes.invoice;
-            console.log(`  -> Created Zoho Invoice: ${inv.invoice_number}`);
-          } else {
-            console.log(`  ❌ Failed to sync ${sale.receipt_number}:`, invRes.message);
-            sale.last_sync_error = invRes.message || 'Zoho rejected invoice';
-            fs.writeFileSync(QUEUE_PATH, JSON.stringify(queue, null, 2), 'utf8');
-            continue;
-          }
-        } else {
-          console.log(`  ℹ️ Found existing Zoho Invoice ${inv.invoice_number} for receipt ${sale.receipt_number} (preventing duplicate)`);
-        }
-
-        // 2. Mark Sent (if still in draft). A draft invoice is not a completed sync.
-        if (inv.status === 'draft') {
-          const sentRes = await frame.evaluate(async ({ url, h }) => {
-            const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify({}) });
-            return await r.json();
-          }, { url: `/posapi/api/v1/invoices/${inv.invoice_id}/status/sent?organization_id=${invOrgId}`, h: headers });
-          const refreshed = await frame.evaluate(async ({ url, h }) => {
-            const r = await fetch(url, { headers: h });
-            return await r.json();
-          }, { url: `/posapi/api/v1/invoices/${inv.invoice_id}?organization_id=${invOrgId}`, h: headers });
-          if (refreshed?.invoice) inv = refreshed.invoice;
-          if (inv.status === 'draft') {
-            throw new Error((sentRes && sentRes.message) || `Zoho invoice ${inv.invoice_number} stayed in draft`);
-          }
-        }
-
-        // 3. Record Payment(s) (supports single or multi-account split payments)
-        const isCreditSale = sale.is_credit ||
-          (sale.payment_mode || '').toLowerCase().includes('credit') ||
-          (sale.payment_mode || '').toLowerCase().includes('account') ||
-          (sale.amount_paid === 0 && (!sale.payments || sale.payments.length === 0 || sale.payments[0]?.mode?.includes('Credit') || sale.payments[0]?.mode?.includes('Account')));
-
-        const recordedPaymentIds = [];
-
-        if (isCreditSale) {
-          console.log(`  📝 Credit Sale: Invoice ${inv.invoice_number} sent & left unpaid in Zoho (Customer owing balance officially increased by ₦${Number(inv.total).toLocaleString()}).`);
-        } else {
-          const paymentList = (Array.isArray(sale.payments) && sale.payments.length > 0)
-            ? sale.payments
-            : [{ mode: sale.payment_mode || 'Cash', amount: inv.total }];
-
-          for (let i = 0; i < paymentList.length; i++) {
-            const split = paymentList[i];
-            const splitAmt = Math.round(Number(split.amount));
-            if (!splitAmt || splitAmt <= 0) continue;
-
-            const payCfg = paymentModeMap[split.mode] ||
-              (split.mode?.includes('POS') || split.mode?.includes('Moniepoint') ? paymentModeMap['Moniepoint POS'] :
-                split.mode?.includes('Transfer') || split.mode?.includes('First') ? paymentModeMap['First Bank Transfer'] :
-                  paymentModeMap['Cash']);
-
-            const payPayload = {
-              customer_id: inv.customer_id,
-              payment_mode: payCfg.mode,
-              amount: splitAmt,
-              date: sale.date,
-              account_id: payCfg.accountId,
-              ...(storeLocationId ? { location_id: storeLocationId } : {}),
-              reference_number: paymentList.length > 1 ? `${sale.receipt_number}-${i + 1}` : sale.receipt_number,
-              invoices: [{ invoice_id: inv.invoice_id, amount_applied: splitAmt }]
-            };
-
-            const payRes = await frame.evaluate(async ({ url, h, b }) => {
-              const r = await fetch(url, { method: 'POST', headers: h, body: JSON.stringify(b) });
-              return await r.json();
-            }, { url: `/posapi/api/v1/customerpayments?organization_id=${invOrgId}`, h: headers, b: payPayload });
-
-            if (payRes.code === 0 && payRes.payment) {
-              recordedPaymentIds.push(payRes.payment.payment_id);
-              console.log(`    💳 Payment logged: ₦${splitAmt.toLocaleString()} -> ${payCfg.mode} (${payCfg.accountId})`);
-            } else {
-              console.log(`    ⚠️ Warning recording payment (${split.mode}):`, payRes.message);
-            }
-          }
-        }
-
-        sale.status = 'SYNCED';
-        sale.zoho_invoice_id = inv.invoice_id;
-        sale.zoho_invoice_number = inv.invoice_number;
-        sale.zoho_payment_id = recordedPaymentIds.join(',');
-        sale.synced_at = new Date().toISOString();
-        delete sale.last_sync_error;
-        fs.writeFileSync(QUEUE_PATH, JSON.stringify(queue, null, 2), 'utf8');
+        save({
+          status: 'SYNCED',
+          zoho_payment_id: paymentIds.join(','),
+          synced_at: new Date().toISOString(),
+          last_sync_error: undefined // dropped by JSON.stringify
+        });
         syncedCount++;
-        console.log(`  ✅ Successfully Synced ${sale.receipt_number} (Invoice #${inv.invoice_number} | Paid ${recordedPaymentIds.length} payment(s))`);
+        console.log(`  ✅ Successfully Synced ${sale.receipt_number} (Invoice #${invoice.invoice_number} | ${paymentIds.length} payment(s))`);
       } catch (e) {
-        console.log(`  ❌ Error syncing ${sale.receipt_number}:`, e.message);
-        sale.last_sync_error = e.message;
-        fs.writeFileSync(QUEUE_PATH, JSON.stringify(queue, null, 2), 'utf8');
+        failures.push(sale.receipt_number);
+        writeSyncLog('ERROR', `Sale ${sale.receipt_number} not synced, will retry: ${e.message}`);
+        try { save({ last_sync_error: e.message }); } catch (saveErr) { writeSyncLog('ERROR', saveErr.message); }
       }
       await page.waitForTimeout(500);
     }
 
-    return { count: syncedCount, message: `Successfully synced ${syncedCount} of ${pending.length} pending sale(s) to Zoho!` };
+    const failNote = failures.length ? ` ${failures.length} failed and will be retried: ${failures.join(', ')}.` : '';
+    return {
+      count: syncedCount,
+      failed_count: failures.length,
+      message: `Successfully synced ${syncedCount} of ${pending.length} pending sale(s) to Zoho!${failNote}`
+    };
   } finally {
     await closeZohoSession(session);
   }
@@ -1526,10 +1373,15 @@ const server = http.createServer(async (req, res) => {
               }
             });
             if (res.code === 0 && res.contact) {
-              newCust.id = res.contact.contact_id;
-              newCust.zoho_contact_id = res.contact.contact_id;
-              delete newCust.is_local_created;
-              fs.writeFileSync(CUSTOMERS_PATH, JSON.stringify(custs, null, 2), 'utf8');
+              // Re-read: debts may have been added while Zoho was replying.
+              const freshCusts = safeReadJson(CUSTOMERS_PATH, []);
+              const saved = freshCusts.find(c => c.id === newCust.id);
+              if (saved) {
+                saved.id = res.contact.contact_id;
+                saved.zoho_contact_id = res.contact.contact_id;
+                delete saved.is_local_created;
+                writeJsonAtomic(CUSTOMERS_PATH, freshCusts);
+              }
               writeSyncLog('SUCCESS', `Synced customer "${name}" to Zoho Books (Contact ID: ${res.contact.contact_id}).`);
             }
           } catch (e) {
@@ -1811,7 +1663,7 @@ const server = http.createServer(async (req, res) => {
       }
       const syncResult = await syncOfflineSalesToZoho(id);
       res.writeHead(200);
-      return res.end(JSON.stringify({ success: true, ...syncResult }));
+      return res.end(JSON.stringify({ success: !syncResult.failed_count, ...syncResult }));
     } catch (err) {
       res.writeHead(500);
       return res.end(JSON.stringify({ success: false, message: err.message }));
@@ -2366,5 +2218,5 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { startServer, server };
+module.exports = { startServer, server, syncOfflineSalesToZoho, pullCloudDataFromZoho, createZohoSession, closeZohoSession };
 

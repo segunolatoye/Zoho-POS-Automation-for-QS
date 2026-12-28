@@ -50,14 +50,19 @@ function replaceStockFromZoho(item, zohoStock) {
   return item;
 }
 
-function applyPendingReservations(catalog, pendingSales) {
+// refreshedIds: items whose stock was just replaced from Zoho. Others still carry their local
+// deductions, so reserving again would count the same sale twice. Omit it to reserve on every item.
+function applyPendingReservations(catalog, pendingSales, refreshedIds = null) {
   const byId = new Map((catalog || []).map(it => [String(it.id), it]));
   for (const sale of pendingSales || []) {
     if (!sale) continue;
     if (sale.status && sale.status !== 'PENDING_SYNC') continue;
+    // Invoice is already in Zoho and only the payment is outstanding.
+    if (sale.zoho_stock_deducted) continue;
     for (const line of sale.line_items || []) {
       const item = byId.get(String(line.item_id));
       if (!item) continue;
+      if (refreshedIds && !refreshedIds.has(String(line.item_id))) continue;
       const soldBase = soldBaseQuantity(item, line);
       item.stock = Math.max(0, roundQty((parseFloat(item.stock) || 0) - soldBase));
     }
